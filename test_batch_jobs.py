@@ -408,3 +408,30 @@ def test_batch_requests_today_counts_only_answered_gemini_batch_calls(database):
     assert store.batch_requests_today() == 1
     with database.Session() as s:
         assert s.query(GeminiCall).count() == 5
+
+
+def test_api_regenerate_all_ready_keeps_what_isnt_redone(api):
+    client, runner, _ = api
+    store = runner.store
+    job_id = store.create_job("j", "q", "both", "review", 8, {})
+    store.add_items(job_id, [_note(1), _note(2), _note(3)])
+    ready, ready2, written = store.items(job_id, None, 0, 3)
+    sentence = json.dumps({"sentKanji": "s", "sentFurigana": "s", "sentEng": "e"})
+    for it in (ready, ready2):
+        store.update_item(it.id, status="ready", mnemonic=MNEMONIC, sentence=sentence)
+    store.update_item(written.id, status="applied", mnemonic=MNEMONIC, sentence=sentence)
+    store.update_job(job_id, status="done")
+
+    res = client.post(f"/api/batch/jobs/{job_id}/regenerate-ready", json={"parts": ["mnemonic"]})
+
+    assert res.json() == {"queued": 2}
+    item = store.item(ready.id)
+    assert (item.status, item.mnemonic, item.sentence) == ("pending", None, sentence)
+    from batch_jobs import item_needs
+    assert item_needs(item, "both") == ["mnemonic"]  # only the mnemonic is asked for again
+    assert store.item(written.id).status == "applied"  # already in Anki: untouched
+    assert store.job(job_id).status == "running"
+
+    assert client.post(f"/api/batch/jobs/{job_id}/regenerate-ready", json={"parts": ["poem"]}).status_code == 400
+    store.update_job(job_id, status="cancelled")
+    assert client.post(f"/api/batch/jobs/{job_id}/regenerate-ready", json={}).status_code == 409

@@ -14,6 +14,7 @@ const batch = {
   pollTimer: null,
   badgeTimer: null,
   wroteToAnki: false,
+  regenOpen: false, // the "Regenerate all" choice is showing
 };
 
 const BATCH_PAGE = 50;
@@ -305,8 +306,13 @@ function renderBatchDetail() {
     return `<button type="button" class="batch-tab${status === batch.status ? " active" : ""}" data-status="${status}" role="tab" aria-selected="${status === batch.status}">${label} <span class="batch-tab-count">${n}</span></button>`;
   }).join("");
   const ready = job.counts.ready || 0;
-  const bulk = batch.status === "ready" && ready
-    ? `<button type="button" class="btn-success" data-action="apply-ready">✓ Write all ${ready} to Anki</button>`
+  const showBulk = batch.status === "ready" && ready;
+  if (!showBulk) batch.regenOpen = false;
+  const bulk = showBulk
+    ? `<div class="batch-bulk-actions">
+        <button type="button" class="btn-ghost" data-action="regen-open" aria-expanded="${batch.regenOpen}">↻ Regenerate all</button>
+        <button type="button" class="btn-success" data-action="apply-ready">✓ Write all ${ready} to Anki</button>
+      </div>`
     : "";
   const emptyText = {
     ready: job.counts.pending ? "Nothing to review yet: results appear here as requests come back." : "Nothing waiting for review.",
@@ -323,8 +329,44 @@ function renderBatchDetail() {
       <h3>${escapeHtml(job.name)}</h3>
       ${bulk}
     </header>
+    ${showBulk && batch.regenOpen ? regenChoiceHtml(job, ready) : ""}
     <div class="batch-tabs" role="tablist">${tabs}</div>
     <div class="batch-items">${items}${more}</div>`;
+}
+
+function regenChoiceHtml(job, ready) {
+  const requests = Math.ceil(ready / Math.max(1, job.chunkSize || 8));
+  const choices = job.mode === "both"
+    ? `<button type="button" class="btn-primary" data-action="regen-ready" data-parts="mnemonic">Mnemonics only</button>
+       <button type="button" class="btn-ghost" data-action="regen-ready" data-parts="mnemonic,sentence">Mnemonics and sentences</button>`
+    : `<button type="button" class="btn-primary" data-action="regen-ready" data-parts="${job.mode}">Regenerate</button>`;
+  return `<div class="batch-regen-choice" role="group" aria-label="Regenerate all">
+      <p>Regenerate the ${ready} card${ready === 1 ? "" : "s"} waiting for review? Their current results are discarded.
+        About ${requests} request${requests === 1 ? "" : "s"}${job.mode === "both" ? "; anything you don't regenerate is kept" : ""}.</p>
+      <div class="batch-regen-buttons">${choices}
+        <button type="button" class="btn-ghost" data-action="regen-close">Cancel</button>
+      </div>
+    </div>`;
+}
+
+async function regenerateAllReady(button) {
+  const job = selectedJob();
+  if (!job) return;
+  const parts = button.dataset.parts.split(",");
+  button.closest(".batch-regen-choice").querySelectorAll("button").forEach((b) => { b.disabled = true; });
+  try {
+    const res = await batchApi(`/api/batch/jobs/${job.id}/regenerate-ready`, {
+      method: "POST",
+      body: { parts },
+    });
+    showToast(`Queued ${res.queued} cards to regenerate`, "success");
+    batch.regenOpen = false;
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+  batch.countsKey = "";
+  await refreshBatch();
+  renderBatchDetail();
 }
 
 function sentenceHtml(s) {
@@ -613,6 +655,10 @@ function initBatch() {
     if (!button) return;
     const action = button.dataset.action;
     if (action === "apply-ready") applyAllReady(button);
+    else if (action === "regen-open" || action === "regen-close") {
+      batch.regenOpen = action === "regen-open" && !batch.regenOpen;
+      renderBatchDetail();
+    } else if (action === "regen-ready") regenerateAllReady(button);
     else if (action === "more") loadBatchItems({ append: true });
     else {
       const article = button.closest(".batch-item");
@@ -637,6 +683,7 @@ function selectBatchJob(jobId) {
   if (batch.selectedJobId === jobId) return;
   batch.selectedJobId = jobId;
   batch.status = "ready";
+  batch.regenOpen = false;
   batch.items = [];
   batch.countsKey = "";
   document.querySelectorAll(".batch-job").forEach((el) => el.classList.toggle("is-selected", Number(el.dataset.jobId) === jobId));

@@ -172,6 +172,21 @@ class BatchStore:
                 it.status, it.attempts, it.error = "pending", 0, None
             return len(items)
 
+    def regenerate_ready(self, job_id: int, parts: List[str]) -> int:
+        """Puts every result waiting for review back in the queue, dropping `parts` of it
+        (the parts kept, e.g. a sentence when only mnemonics are redone, aren't asked for again)."""
+        with self.db.Session.begin() as s:
+            items = s.execute(
+                select(BatchItem).where(BatchItem.job_id == job_id, BatchItem.status == "ready")
+            ).scalars().all()
+            for it in items:
+                if "mnemonic" in parts:
+                    it.mnemonic = None
+                if "sentence" in parts:
+                    it.sentence = None
+                it.status, it.attempts, it.error, it.generated_at = "pending", 0, None, None
+            return len(items)
+
     def ready_ids(self, job_id: int) -> List[int]:
         with self.db.Session() as s:
             return list(s.execute(
@@ -569,6 +584,10 @@ class ApplyItemRequest(BaseModel):
     sentence: Optional[Dict[str, str]] = None
 
 
+class RegenerateRequest(BaseModel):
+    parts: Optional[List[str]] = None  # default: every part the job makes
+
+
 class BudgetRequest(BaseModel):
     dailyBudget: int
 
@@ -674,6 +693,20 @@ def create_router(runner: BatchRunner) -> APIRouter:
         ids = runner.store.ready_ids(job_id)
         applied, errors = await asyncio.to_thread(apply_items, runner.store, runner.anki, ids)
         return {"applied": len(applied), "errors": errors[:20], "failed": len(errors)}
+
+    @router.post("/jobs/{job_id}/regenerate-ready")
+    def regenerate_ready(job_id: int, req: RegenerateRequest):
+        job = require_job(job_id)
+        if job.status == "cancelled":
+            raise HTTPException(status_code=409, detail="This job was cancelled.")
+        parts = req.parts or list(MODES[job.mode])
+        if not parts or any(p not in MODES[job.mode] for p in parts):
+            raise HTTPException(status_code=400, detail="This job doesn't make those parts.")
+        n = runner.store.regenerate_ready(job_id, parts)
+        if n and job.status in ("done", "failed"):
+            runner.store.update_job(job_id, status="running", finished_at=None, resume_at=None)
+        runner.wake()
+        return {"queued": n}
 
     @router.post("/items/{item_id}/apply")
     async def apply_item(item_id: int, req: ApplyItemRequest):
