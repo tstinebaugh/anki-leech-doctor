@@ -70,6 +70,25 @@ def test_prompt_sends_only_what_each_card_needs_and_previous_problems():
     card["needs"] = ["mnemonic"]
     payload = json.loads(batch_prompts.user_prompt([card]).split("\n", 1)[1])[0]
     assert payload["kanji"] == [{"kanji": "最", "keyword": "utmost", "story": "x" * batch_prompts.STORY_LIMIT}]
+    assert "existing_notes" not in payload
+
+    card["notes"] = "Not <b>最初</b>!<br>" + "y" * 1000
+    payload = json.loads(batch_prompts.user_prompt([card]).split("\n", 1)[1])[0]
+    assert payload["existing_notes"].startswith("Not 最初! yyy")
+    assert len(payload["existing_notes"]) == batch_prompts.NOTES_LIMIT
+
+
+def test_mnemonics_are_asked_for_at_full_length_except_minimalist():
+    def instruction(style):
+        return batch_prompts.system_instruction(style, "funny", "learner", "N2", [], ["mnemonic"])
+
+    playful = instruction("playful")
+    for length in batch_prompts.FULL_LENGTHS.values():
+        assert length in playful
+    assert "as if it were the only card" in playful
+    minimal = instruction("minimalist")
+    assert batch_prompts.FULL_LENGTHS["story"] not in minimal
+    assert batch_prompts.MINIMAL_LENGTHS["story"] in minimal
 
 
 def test_output_limit_grows_with_the_chunk_and_is_capped():

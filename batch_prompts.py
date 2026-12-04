@@ -14,12 +14,24 @@ from gemini_client import clean_mnemonic_text, keep_target_bold, mnemonic_style_
 
 PARTS = ("mnemonic", "sentence")
 MODES = {"both": PARTS, "mnemonic": ("mnemonic",), "sentence": ("sentence",)}
-STORY_LIMIT = 300  # characters of a personal kanji story sent per kanji
+STORY_LIMIT = 800  # characters of a personal kanji story sent per kanji (RTK stories are rarely longer)
+NOTES_LIMIT = 600  # characters of the card's existing notes sent for a mnemonic
 MIN_MNEMONIC_CHARS = 40
 
-# Output tokens per part per card (a playful mnemonic with emoji headings runs 300-600),
+# Output tokens per part per card (a full playful mnemonic with emoji headings runs 250-400),
 # plus headroom for thinking, which counts towards the same limit.
-TOKENS_PER_PART = {"mnemonic": 900, "sentence": 350}
+TOKENS_PER_PART = {"mnemonic": 1200, "sentence": 350}
+
+# Asked for several cards at once, models write each card shorter than they would on its own:
+# a median story of 30 words, against 72 (middle half 62-81) and a 26-word hook for mnemonics
+# made one at a time in gemini_client. Asked for 60-100 words they still wrote ~47, so the
+# targets aim above the single-card numbers, with a floor. Minimalist stays short.
+FULL_LENGTHS = {
+    "hook": "1 sentence, 20-30 words",
+    "story": "4-6 sentences, 80-110 words, never under 70",
+    "phonetic": "1-2 sentences, 15-30 words",
+}
+MINIMAL_LENGTHS = {"hook": "1 short sentence", "story": "1-2 sentences, under 30 words", "phonetic": "1 short sentence"}
 THINKING_HEADROOM = 4096
 MAX_OUTPUT_TOKENS = 32768
 
@@ -37,13 +49,15 @@ def system_instruction(
         f"JLPT {jlpt_level}: no grammar or kanji above JLPT {jlpt_level} in the surrounding words"
     )
     mission, story_header, story_desc = mnemonic_style_parts(style)
+    lengths = MINIMAL_LENGTHS if (style or "").lower() == "minimalist" else FULL_LENGTHS
     sections = [
         "You write Anki flashcard material for a Japanese learner, for SEVERAL cards in one reply.",
         f"Learner background: {persona}",
         "",
         "Each card lists what it `needs`: \"mnemonic\", \"sentence\" or both. Write only what a card needs.",
         "Cards with a `fix` field were answered before and failed checks: correct exactly those problems.",
-        "Give every card the same care: the last card deserves as much detail as the first.",
+        "Write every card as fully as if it were the only card in this request: never shorten a card to fit "
+        "more in, and give the last card as much detail as the first.",
     ]
     if "mnemonic" in parts:
         sections += [
@@ -54,16 +68,19 @@ def system_instruction(
             "- Kanji the learner has a story for: build on their keyword and story. Kanji without one: decompose "
             "into standard radicals/primitives on the fly (never write 'Unknown').",
             "- Always write the kanji character next to its keyword, e.g. 魔 (witch) + 邪 (wicked).",
+            "- `existing_notes` are the learner's own notes on the card: use them for context (a nuance, a "
+            "confusion they noted), but don't copy them.",
             "- No intro or outro lines, no 'Why this works' section.",
             f"- Tone: {tone}",
             "Markdown, exactly these sections in this order:",
-            "### 🎯 TL;DR Hook\n[1 sentence: kanji + keywords, reading pun, meaning]",
-            f"{story_header}\n{story_desc}",
-            "### 🔊 Phonetic Reading Link\n[English sound-alike pun connecting the kana reading to the scene]",
+            f"### 🎯 TL;DR Hook\n[{lengths['hook']}: kanji + keywords, reading pun, meaning]",
+            f"{story_header}\n{story_desc} [{lengths['story']}]",
+            f"### 🔊 Phonetic Reading Link\n[{lengths['phonetic']}: English sound-alike pun connecting the kana "
+            "reading to the scene]",
             "",
             "## MNEMONIC (grammar cards, type \"grammar\")",
             "A memory hook for the grammar pattern; do not decompose kanji. Sections:",
-            "### 🎯 TL;DR Hook\n[1 sentence]\n### 🎬 Scene\n[2-4 sentences]\n### 🔧 Formation Cue\n[1 line]",
+            "### 🎯 TL;DR Hook\n[1 sentence]\n### 🎬 Scene\n[2-4 sentences, 40-80 words]\n### 🔧 Formation Cue\n[1 line]",
         ]
     if "sentence" in parts:
         persona_list = "\n".join(f"- {p}" for p in personas) or "- Everyday life in Tokyo"
@@ -116,6 +133,9 @@ def card_payload(card: Dict[str, Any]) -> Dict[str, Any]:
             kanji.append(entry)
         if kanji:
             out["kanji"] = kanji
+        notes = _plain(card.get("notes", ""))
+        if notes:
+            out["existing_notes"] = notes[:NOTES_LIMIT]
     if "sentence" in card["needs"] and card.get("sentKanji"):
         out["current_sentence"] = _plain(card["sentKanji"])[:200]
     if card.get("fix"):
