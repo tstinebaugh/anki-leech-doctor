@@ -1,0 +1,391 @@
+"""Batch jobs: the multi-card prompt and its checks, the background runner, and the API."""
+import json
+import time
+from datetime import timedelta
+from unittest.mock import MagicMock, patch
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import batch_prompts
+from batch_jobs import BatchRunner, BatchStore, apply_items, create_router
+from db import BatchItem, Database, GeminiCall, utcnow
+from gemini_client import GeminiClient, GeminiQuotaError
+
+GOOD_SENTENCE = {
+    "theme_used": "💻 Software",
+    "sent_kanji": "テストの<b>最中</b>に寝た。",
+    "sent_furigana": "テストの<b> 最中[さいちゅう]</b>に 寝[ね]た。",
+    "sent_eng": "I fell asleep in the middle of the test.",
+    "rationale": "Relatable.",
+}
+MNEMONIC = "### 🎯 TL;DR Hook\n最 (utmost) + 中 (inside) = right in the middle, sigh-CHUU!\n\n### 🧠 RTK Synthesis Story\nA story."
+
+
+def _card(card_id, needs=("mnemonic", "sentence"), word="最中"):
+    return {"id": card_id, "needs": list(needs), "vocabKanji": word, "vocabFurigana": "さいちゅう", "vocabDef": "middle of"}
+
+
+# ---- prompt and checks ---------------------------------------------------------------------
+
+def test_check_results_keeps_good_cards_and_explains_bad_ones():
+    cards = [_card(1), _card(2), _card(3)]
+    # Readings left in sent_kanji are fixed in code; a missing bold target needs the model again
+    bad_sentence = dict(GOOD_SENTENCE, sent_kanji="テストの最中に寝た。", sent_furigana="テストの 最中[さいちゅう]に 寝[ね]た。")
+    reply = json.dumps([
+        {"id": 1, "mnemonic": MNEMONIC, "sentence": GOOD_SENTENCE},
+        {"id": 2, "mnemonic": MNEMONIC, "sentence": bad_sentence},
+    ], ensure_ascii=False)
+
+    results = batch_prompts.check_results(cards, reply)
+
+    assert results[1]["errors"] == [] and results[1]["mnemonic"].startswith("### 🎯")
+    assert results[1]["sentence"]["sentKanji"] == "テストの<b>最中</b>に寝た。"
+    assert results[2]["mnemonic"] and results[2]["sentence"] is None
+    assert any("bold" in e for e in results[2]["errors"])
+    assert results[3]["errors"] == ["The reply had no entry for this card."]
+
+
+def test_check_results_salvages_complete_cards_from_a_cut_off_reply():
+    cards = [_card(1, ["sentence"]), _card(2, ["sentence"])]
+    full = json.dumps([{"id": 1, "sentence": GOOD_SENTENCE}, {"id": 2, "sentence": GOOD_SENTENCE}], ensure_ascii=False)
+    cut = full[: full.index('"id": 2') + 20]  # second object never finished
+
+    results = batch_prompts.check_results(cards, cut)
+
+    assert results[1]["sentence"] is not None
+    assert results[2]["errors"] == ["The reply had no entry for this card."]
+
+
+def test_prompt_sends_only_what_each_card_needs_and_previous_problems():
+    card = dict(_card(7, ["sentence"]), sentKanji="<b>最中</b>です", fix="Sentence: missing bold",
+                kanji={"最": {"found": True, "keyword": "utmost", "myStory": "x" * 1000}})
+    payload = json.loads(batch_prompts.user_prompt([card]).split("\n", 1)[1])[0]
+    assert payload["needs"] == ["sentence"]
+    assert payload["current_sentence"] == "最中です"
+    assert payload["fix"] == "Sentence: missing bold"
+    assert "kanji" not in payload  # stories only matter for mnemonics
+
+    card["needs"] = ["mnemonic"]
+    payload = json.loads(batch_prompts.user_prompt([card]).split("\n", 1)[1])[0]
+    assert payload["kanji"] == [{"kanji": "最", "keyword": "utmost", "story": "x" * batch_prompts.STORY_LIMIT}]
+
+
+def test_output_limit_grows_with_the_chunk_and_is_capped():
+    small = batch_prompts.output_token_limit([_card(1)])
+    big = batch_prompts.output_token_limit([_card(i) for i in range(100)])
+    assert 4096 < small < big == batch_prompts.MAX_OUTPUT_TOKENS
+
+
+@pytest.mark.anyio
+async def test_generate_batch_makes_one_json_request_labelled_batch():
+    client = GeminiClient()
+    client.config["apiKey"] = "fake-api-key"
+    reply = json.dumps([{"id": 1, "mnemonic": MNEMONIC, "sentence": GOOD_SENTENCE},
+                        {"id": 2, "mnemonic": MNEMONIC, "sentence": GOOD_SENTENCE}], ensure_ascii=False)
+    resp = MagicMock(status_code=200)
+    resp.json.return_value = {"candidates": [{"content": {"parts": [{"text": reply}]}}]}
+    with patch("httpx.AsyncClient.post", return_value=resp) as post:
+        results = await client.generate_batch([_card(1), _card(2)], personas=["Motorcycles"])
+    assert post.call_count == 1
+    payload = post.call_args.kwargs["json"]
+    assert payload["generationConfig"]["responseMimeType"] == "application/json"
+    assert payload["generationConfig"]["maxOutputTokens"] == batch_prompts.output_token_limit([_card(1), _card(2)])
+    assert "Motorcycles" in payload["systemInstruction"]["parts"][0]["text"]
+    assert all(r["errors"] == [] for r in results.values())
+
+
+# ---- runner --------------------------------------------------------------------------------
+
+@pytest.fixture
+def database(tmp_path):
+    d = Database(f"sqlite:///{tmp_path / 'batch.db'}")
+    d.migrate()
+    return d
+
+
+class FakeGemini:
+    def __init__(self, reply=None):
+        self.config = {"batchDailyBudget": 100}
+        self.jlpt_level, self.mnemonic_style, self.mnemonic_tone = "N3", "playful", "funny"
+        self.calls = []
+        self.reply = reply or (lambda cards: {c["id"]: {"mnemonic": MNEMONIC if "mnemonic" in c["needs"] else None,
+                                                        "sentence": {"sentKanji": "s", "sentFurigana": "s", "sentEng": "e"}
+                                                        if "sentence" in c["needs"] else None, "errors": []}
+                                              for c in cards})
+
+    async def generate_batch(self, cards, **settings):
+        self.calls.append((cards, settings))
+        result = self.reply(cards)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    def save_config(self, cfg):
+        self.config.update(cfg)
+
+
+def _note(note_id, word="最中", tags=()):
+    return {"noteId": note_id, "cardId": note_id * 10, "deckName": "Tango N2", "tags": list(tags), "isGrammar": False,
+            "vocabKanji": word, "vocabFurigana": "さいちゅう", "vocabDef": "middle", "sentKanji": "", "sentFurigana": "",
+            "sentEng": "", "notes": "old notes", "kanjiChars": [k for k in word if "一" <= k <= "龯"]}
+
+
+def _anki(notes):
+    anki = MagicMock()
+    anki.notes_for_batch.return_value = notes
+    anki.read_note_roles.return_value = {"notes": "old notes"}
+    return anki
+
+
+def _runner(database, gemini, anki, lookup=None):
+    return BatchRunner(lambda: BatchStore(database), gemini, anki, kanji_lookup=lookup)
+
+
+def _job(runner, mode="both", apply_mode="review", chunk=8, skip_done=True):
+    job_id = runner.store.create_job("N2", 'deck:"Tango N2"', mode, apply_mode, chunk, {"personas": ["Gym"], "skipDone": skip_done})
+    return job_id
+
+
+async def _step(runner, job_id):
+    await runner.step(runner.store.job(job_id))
+
+
+def _items(runner, job_id):
+    return runner.store.items(job_id, None, 0, 100)
+
+
+@pytest.mark.anyio
+async def test_loading_skips_done_parts_and_looks_up_kanji_once(database):
+    notes = [_note(1), _note(2, tags=["ai::sentence"]), _note(3, tags=["ai::mnemonic", "ai::sentence"])]
+    lookup = MagicMock(return_value={"最": {"found": True, "keyword": "utmost"}})
+    runner = _runner(database, FakeGemini(), _anki(notes), lookup)
+    job_id = _job(runner)
+
+    await _step(runner, job_id)
+
+    items = _items(runner, job_id)
+    assert [i.note_id for i in items] == [1, 2]  # note 3 has both parts already
+    assert json.loads(items[1].card)["needs"] == ["mnemonic"]
+    assert json.loads(items[0].card)["kanjiDetails"] == {"最": {"found": True, "keyword": "utmost"}}
+    lookup.assert_called_once_with(["中", "最"])
+    assert runner.store.job(job_id).status == "running"
+
+
+@pytest.mark.anyio
+async def test_one_request_per_chunk_then_done(database):
+    gemini = FakeGemini()
+    runner = _runner(database, gemini, _anki([_note(i) for i in range(1, 6)]))
+    job_id = _job(runner, chunk=3)
+    await _step(runner, job_id)  # load
+
+    await _step(runner, job_id)
+    await _step(runner, job_id)
+    assert [len(c) for c, _ in gemini.calls] == [3, 2]
+    assert gemini.calls[0][1]["personas"] == ["Gym"]
+    assert {i.status for i in _items(runner, job_id)} == {"ready"}
+
+    await _step(runner, job_id)
+    job = runner.store.job(job_id)
+    assert job.status == "done" and job.requests == 2
+
+
+@pytest.mark.anyio
+async def test_failed_part_is_retried_alone_with_the_problem_then_gives_up(database):
+    def reply(cards):
+        return {c["id"]: {"mnemonic": MNEMONIC if "mnemonic" in c["needs"] else None, "sentence": None,
+                          "errors": ["Sentence: missing bold"] if "sentence" in c["needs"] else []} for c in cards}
+
+    gemini = FakeGemini(reply)
+    runner = _runner(database, gemini, _anki([_note(1)]))
+    job_id = _job(runner)
+    await _step(runner, job_id)
+
+    await _step(runner, job_id)
+    item = _items(runner, job_id)[0]
+    assert item.status == "pending" and item.mnemonic and item.attempts == 1
+
+    await _step(runner, job_id)
+    second = gemini.calls[1][0][0]
+    assert second["needs"] == ["sentence"] and second["fix"] == "Sentence: missing bold"
+
+    await _step(runner, job_id)
+    assert _items(runner, job_id)[0].status == "failed"
+
+
+@pytest.mark.anyio
+async def test_out_of_quota_waits_until_the_reset(database):
+    available = time.time() + 3600
+    runner = _runner(database, FakeGemini(lambda cards: GeminiQuotaError("out", available_at=available)), _anki([_note(1)]))
+    job_id = _job(runner)
+    await _step(runner, job_id)
+
+    await _step(runner, job_id)
+
+    job = runner.store.job(job_id)
+    assert job.status == "waiting"
+    assert abs(job.resume_at.timestamp() - available) < 1
+    assert runner.store.next_due_job(utcnow()) is None
+    assert runner.store.next_due_job(utcnow() + timedelta(hours=2)).id == job_id
+
+
+@pytest.mark.anyio
+async def test_daily_budget_stops_batch_requests(database):
+    gemini = FakeGemini()
+    gemini.config["batchDailyBudget"] = 1
+    runner = _runner(database, gemini, _anki([_note(1)]))
+    job_id = _job(runner)
+    await _step(runner, job_id)
+    database.record_call(model="gemini-3-flash-preview", task="batch", outcome="ok", http_status=200, latency_ms=5)
+    database.record_call(model="openai:llama", task="batch", outcome="ok", http_status=200, latency_ms=5)
+
+    await _step(runner, job_id)
+
+    assert gemini.calls == []
+    job = runner.store.job(job_id)
+    assert job.status == "waiting" and "budget" in job.last_error
+
+
+@pytest.mark.anyio
+async def test_auto_mode_writes_to_anki_and_tags_the_note(database):
+    anki = _anki([_note(1)])
+    runner = _runner(database, FakeGemini(), anki)
+    job_id = _job(runner, apply_mode="auto")
+    await _step(runner, job_id)
+
+    await _step(runner, job_id)
+
+    assert _items(runner, job_id)[0].status == "applied"
+    note_id, values = anki.update_note_by_role.call_args.args
+    assert note_id == 1
+    assert values["notes"].startswith("old notes\n\n---\n\n### 🎯")
+    assert values["sentKanji"] == "s" and values["sentAudio"] == ""
+    anki.add_note_tags.assert_called_once_with(1, "ai::mnemonic ai::sentence")
+
+
+@pytest.mark.anyio
+async def test_auto_mode_keeps_results_for_review_when_anki_refuses(database):
+    anki = _anki([_note(1)])
+    anki.update_note_by_role.side_effect = RuntimeError("Anki closed")
+    runner = _runner(database, FakeGemini(), anki)
+    job_id = _job(runner, apply_mode="auto")
+    await _step(runner, job_id)
+
+    await _step(runner, job_id)
+
+    assert _items(runner, job_id)[0].status == "ready"
+    assert "Anki closed" in runner.store.job(job_id).last_error
+
+
+@pytest.mark.anyio
+async def test_a_failed_request_halves_the_chunk(database):
+    gemini = FakeGemini(lambda cards: RuntimeError("bad JSON"))
+    runner = _runner(database, gemini, _anki([_note(i) for i in range(1, 9)]))
+    job_id = _job(runner, chunk=8)
+    await _step(runner, job_id)
+
+    await _step(runner, job_id)
+    runner.store.update_job(job_id, resume_at=None)
+    await _step(runner, job_id)
+
+    assert [len(c) for c, _ in gemini.calls] == [8, 4]
+    assert all(i.attempts >= 1 for i in _items(runner, job_id)[:4])
+
+
+def test_apply_with_edits_saves_what_was_written(database):
+    store = BatchStore(database)
+    job_id = store.create_job("j", "q", "both", "review", 8, {})
+    store.add_items(job_id, [_note(1)])
+    item = store.items(job_id, None, 0, 1)[0]
+    store.update_item(item.id, status="ready", mnemonic=MNEMONIC)
+    anki = _anki([])
+
+    applied, errors = apply_items(store, anki, [item.id], {"mnemonic": "### 🎯 TL;DR Hook\nedited"})
+
+    assert applied == [item.id] and errors == []
+    assert store.item(item.id).mnemonic == "### 🎯 TL;DR Hook\nedited"
+    assert anki.update_note_by_role.call_args.args[1]["notes"].endswith("edited")
+    anki.add_note_tags.assert_called_once_with(1, "ai::mnemonic")
+
+
+# ---- API -----------------------------------------------------------------------------------
+
+@pytest.fixture
+def api(database):
+    gemini = FakeGemini()
+    anki = _anki([_note(1), _note(2)])
+    runner = _runner(database, gemini, anki)
+    app = FastAPI()
+    app.include_router(create_router(runner))
+    return TestClient(app), runner, anki
+
+
+def test_api_create_list_review_and_act(api):
+    client, runner, anki = api
+    res = client.post("/api/batch/jobs", json={"query": 'deck:"Tango N2"', "personas": ["Gym"], "chunkSize": 99})
+    assert res.status_code == 200
+    job_id = res.json()["id"]
+    assert runner.store.job(job_id).chunk_size == 20  # capped
+
+    import anyio
+    anyio.run(_step, runner, job_id)
+    anyio.run(_step, runner, job_id)
+
+    overview = client.get("/api/batch/overview").json()
+    job = overview["jobs"][0]
+    assert job["counts"]["ready"] == 2 and job["total"] == 2
+    assert overview["budget"]["limit"] == 100
+
+    items = client.get(f"/api/batch/jobs/{job_id}/items", params={"status": "ready"}).json()["items"]
+    assert items[0]["mnemonic"] == MNEMONIC and items[0]["sentence"]["sentEng"] == "e"
+
+    assert client.post(f"/api/batch/items/{items[0]['id']}/skip").status_code == 200
+    res = client.post(f"/api/batch/jobs/{job_id}/apply-ready")
+    assert res.json() == {"applied": 1, "errors": [], "failed": 0}
+    assert client.post(f"/api/batch/items/{items[1]['id']}/apply", json={}).status_code == 409  # already written
+
+    assert client.post(f"/api/batch/jobs/{job_id}/action", json={"action": "pause"}).status_code == 200
+    assert client.post(f"/api/batch/jobs/{job_id}/action", json={"action": "explode"}).status_code == 400
+    assert client.post("/api/batch/settings", json={"dailyBudget": 40}).json() == {"dailyBudget": 40}
+
+    assert client.delete(f"/api/batch/jobs/{job_id}").status_code == 200
+    assert client.get("/api/batch/overview").json()["jobs"] == []
+    with runner.store.db.Session() as s:
+        assert s.query(BatchItem).count() == 0
+
+
+def test_api_rejects_bad_jobs(api):
+    client, _, _ = api
+    assert client.post("/api/batch/jobs", json={"query": " "}).status_code == 400
+    assert client.post("/api/batch/jobs", json={"query": "x", "mode": "poems"}).status_code == 400
+    assert client.post("/api/batch/jobs", json={"query": "x", "applyMode": "yolo"}).status_code == 400
+    assert client.get("/api/batch/jobs/999/items").status_code == 404
+
+
+def test_api_regenerate_puts_an_item_back_in_the_queue(api, database):
+    client, runner, _ = api
+    job_id = runner.store.create_job("j", "q", "both", "review", 8, {})
+    runner.store.add_items(job_id, [_note(1)])
+    item = runner.store.items(job_id, None, 0, 1)[0]
+    runner.store.update_item(item.id, status="ready", mnemonic=MNEMONIC)
+    runner.store.update_job(job_id, status="done")
+
+    assert client.post(f"/api/batch/items/{item.id}/regenerate").status_code == 200
+
+    item = runner.store.item(item.id)
+    assert item.status == "pending" and item.mnemonic is None
+    assert runner.store.job(job_id).status == "running"
+
+
+def test_batch_requests_today_counts_only_answered_gemini_batch_calls(database):
+    store = BatchStore(database)
+    database.record_call(model="gemini-x", task="batch", outcome="ok", http_status=200, latency_ms=1)
+    database.record_call(model="gemini-x", task="batch", outcome="quota", http_status=429, latency_ms=1)
+    database.record_call(model="gemini-x", task="mnemonic", outcome="ok", http_status=200, latency_ms=1)
+    database.record_call(model="openai:m", task="batch", outcome="ok", http_status=200, latency_ms=1)
+    database.record_call(model="gemini-x", task="batch", outcome="ok", http_status=200, latency_ms=1,
+                         started_at=utcnow() - timedelta(days=2))
+    assert store.batch_requests_today() == 1
+    with database.Session() as s:
+        assert s.query(GeminiCall).count() == 5

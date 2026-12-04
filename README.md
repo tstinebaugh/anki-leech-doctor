@@ -74,6 +74,13 @@ Choose from 4 distinct mnemonic generation modes:
 - **Inline Editors**: Edit notes (<kbd>E</kbd>) or example sentences directly in the interface.
 - **🟢 Unsuspend & Unleech**: Removes the `leech` tag and unsuspends the card into your active review queue.
 
+### 10. 📦 Batch Jobs (background, several cards per request)
+- **Whole decks, not one card at a time**: open **📦 Batch** in the navbar, pick a deck and which cards (leeches, suspended leeches, or every card) or type any Anki search, and choose *mnemonic & sentence*, *sentence only* or *mnemonic only*.
+- **Several cards per Gemini request** (8 by default, up to 20). The free tier limits requests per day, not cards, so this gets far more out of the daily quota than one request per mnemonic and per sentence.
+- **Runs in the background** inside the server and survives restarts. When the quota runs out it waits for the reset (midnight Pacific) and carries on by itself. A **daily batch budget** (100 requests by default) leaves the rest of the quota for the buttons in the app.
+- **Review first or write automatically**: review each card's mnemonic and sentence (edit, regenerate or skip it) and write them one by one or all at once, or let the job write them to Anki as they arrive. Mnemonics are added to the card's notes; the new sentence replaces the old one and clears its audio.
+- **Never twice**: written notes are tagged `ai::mnemonic` / `ai::sentence`, and new jobs skip what's already done. A card whose sentence fails the furigana and bold checks goes back in the queue with what was wrong, and only the missing part is asked for again. See [`docs/design/0004-batch-jobs.md`](docs/design/0004-batch-jobs.md).
+
 ---
 
 ## ⌨️ Keyboard Shortcuts

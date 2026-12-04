@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from fastapi import FastAPI, HTTPException
@@ -20,6 +21,8 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from anki_client import AnkiClient, JLPT_LEVELS, grammar_deck_name, normalize_jlpt_level
+import batch_jobs
+from db import get_database
 from config_defaults import DEFAULT_CONFIG
 import model_catalog
 from gemini_client import (
@@ -51,7 +54,16 @@ def http_error(e: Exception) -> HTTPException:
     return HTTPException(status_code=500, detail=str(e))
 
 
-app = FastAPI(title="Anki Leech Doctor & Mnemonic Studio")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Background batch jobs (see batch_jobs.py) run inside the server process
+    if batch_jobs.runner_enabled():
+        batch_runner.start()
+    yield
+    await batch_runner.stop()
+
+
+app = FastAPI(title="Anki Leech Doctor & Mnemonic Studio", lifespan=lifespan)
 
 # Only answer requests addressed to this machine. Blocks DNS-rebinding attacks, where a
 # web page points its own hostname at 127.0.0.1 to reach local apps. Add hosts (comma
@@ -64,6 +76,19 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
 anki = AnkiClient()
 gemini = GeminiClient()
 rag = MultiVectorRAG()
+
+
+def _kanji_stories(kanji: List[str]) -> Dict[str, Dict[str, Any]]:
+    """Kanji stories from your kanji deck for batch prompts; none in AI-only mode."""
+    if gemini.kanji_strategy == "ai_only":
+        return {}
+    return anki.get_kanji_details(kanji, deck_name=gemini.kanji_deck_name)
+
+
+batch_runner = batch_jobs.BatchRunner(
+    lambda: batch_jobs.BatchStore(get_database()), gemini, anki, kanji_lookup=_kanji_stories
+)
+app.include_router(batch_jobs.create_router(batch_runner))
 
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 os.makedirs(STATIC_DIR, exist_ok=True)
