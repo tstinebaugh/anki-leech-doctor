@@ -39,9 +39,9 @@ PRIMITIVE_MEANINGS = {
 LEFT_RIGHT_PRIMITIVES = {"阝": ("pinnacle", "city walls")}  # same shape, different meaning by side
 
 # Rare forms that are a common kanji drawn differently: the learner knows them by that kanji's keyword.
-VARIANTS = {"⺝": "月", "𧾷": "足", "户": "戸", "戶": "戸", "每": "毎", "覀": "西", "⺌": "小"}
+VARIANTS = {"⺝": "月", "𧾷": "足", "户": "戸", "戶": "戸", "每": "毎", "覀": "西", "⺌": "小", "𤴓": "疋"}
 # Rare parts the IDS data doesn't break down any further.
-SPLITS = {"𡉅": "士冖", "𫷄": "廿巾"}
+SPLITS = {"𡉅": "士冖", "𫷄": "廿巾", "𭷔": "刀牛", "𧈡": "叉虫", "𭤨": "方𠂉"}
 # The full kanji a part form comes from: a story may say 竹 for ⺮.
 FULL_FORMS = {"⺮": "竹", "𥫗": "竹", "扌": "手", "氵": "水", "忄": "心", "亻": "人", "刂": "刀", "礻": "示",
               "衤": "衣", "犭": "犬", "灬": "火", "糹": "糸", "訁": "言", "飠": "食", "釒": "金", "⺼": "肉"}
@@ -107,7 +107,8 @@ def rules(style: str, tone: str, persona: str) -> str:
         "word the learner reviews the kanji by. Build on the learner's `story` when there is one instead of "
         "replacing it; where their story names a part differently, use their name for it. A part with neither "
         "keyword nor `meaning`: name it as the learner's story does, or by what the shape looks like, never by "
-        "the meaning of some unrelated character it happens to resemble. Never write 'Unknown'.",
+        "the meaning of some unrelated character it happens to resemble, and don't write its character: it is a "
+        "rare form the learner can't read. Never write 'Unknown'.",
         "3. Make the parts interact. The components must DO something to each other in one concrete, visual "
         "scene, and that action must produce the word's meaning. Parts sitting side by side in a list don't stick. "
         "Odd or exaggerated is welcome when it makes the scene distinctive, but a clear interaction matters more.",
@@ -237,7 +238,8 @@ def card_payload(card: Dict[str, Any]) -> Dict[str, Any]:
         kanji = [_kanji_entry(k, details) for k in out["word"] if _is_kanji(k)]
         if kanji:
             out["kanji"] = kanji
-    notes = plain(card.get("notes", ""))
+    # Only the learner's own notes: a mnemonic generated earlier would be copied, mistakes included
+    notes = plain(split_saved_mnemonics(card.get("notes", ""))[0])
     if notes:
         out["existing_notes"] = notes[:NOTES_LIMIT]
     if card.get("hint"):
@@ -311,6 +313,11 @@ def check_mnemonic(text: str, payload: Dict[str, Any], style: str) -> List[str]:
     if stray:
         problems.append(f"It used kanji the card didn't give ({''.join(stray)}). Use only the listed kanji and "
                         "components, each next to its own keyword.")
+    known = set(PRIMITIVE_MEANINGS) | set(FULL_FORMS) | set(LEFT_RIGHT_PRIMITIVES) | set(VARIANTS)
+    rare = [c for c in dict.fromkeys(_ideographs(text)) if c not in stray and not _is_common(c) and c not in known]
+    if rare:
+        problems.append(f"It wrote rare characters the learner can't read ({''.join(rare)}). Describe those parts "
+                        "in words instead.")
     return problems
 
 

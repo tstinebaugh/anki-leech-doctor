@@ -211,3 +211,17 @@ def test_saved_mnemonics_are_split_from_the_learners_own_notes():
     assert split("item 0823\n\n---&nbsp;<div>🎯 <b>TL;DR</b> Hook\nHook</div>")[0] == "item 0823"
     assert split("<p>Just my own note.</p>") == ("<p>Just my own note.</p>", "")
     assert split("<h3>🎯 TL;DR Hook</h3><p>Hook</p>") == ("", "<h3>🎯 TL;DR Hook</h3><p>Hook</p>")
+
+
+def test_the_model_sees_only_the_learners_own_notes_not_old_mnemonics():
+    notes = "<p>JLPT Tango N3 item 0084</p><hr><h3>🎯 TL;DR Hook</h3><p>embrace (抱 (embrace)) extremedamn</p>"
+    payload = mnemonic_prompt.card_payload({"vocabKanji": "抱く", "notes": notes, "kanji": {}})
+    assert payload["existing_notes"] == "JLPT Tango N3 item 0084"
+
+
+def test_check_flags_rare_characters_the_learner_cannot_read():
+    payload = mnemonic_prompt.card_payload({"vocabKanji": "解く", "kanji": {}})
+    text = GOOD.replace("扌 (fingers)", "𭷔 (dagger)")
+    problems = mnemonic_prompt.check_mnemonic(text, {**payload, "kanji": [{"kanji": "解", "components": [{"part": "𭷔"}]}]},
+                                              "playful")
+    assert any("can't read (𭷔)" in p for p in problems)

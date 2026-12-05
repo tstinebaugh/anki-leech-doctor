@@ -79,6 +79,14 @@ for: 売 is 𡉅 + 儿 in the data. A rare part is replaced by the common kanji 
 of (⺝ → 月, 𧾷 → 足), split into its own parts (𡉅 → 士 + 冖, 咅 → 立 + 口), or kept
 whole when splitting gives no nameable parts either (龶).
 
+Rare parts that can't be split into nameable ones (𠃌, 疌, 复...) are named in words: the
+rules say not to write their character, and the check flags one that is written.
+
+**Only the learner's own notes.** The notes field also holds mnemonics generated earlier.
+`split_saved_mnemonics` keeps the text before the first one: only that is sent as
+`existing_notes` (sending the rest got old mistakes copied into new mnemonics), and a batch
+job set to replace mnemonics writes the new one after it.
+
 **The right kanji card.** The kanji-deck lookup falls back to a plain search, which also
 finds cards that only mention the character: 宀 and 儿 both came back as 窓 "window". A
 card counts only when its kanji field is the character; otherwise the part gets its RTK
