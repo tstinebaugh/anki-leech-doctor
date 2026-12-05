@@ -327,11 +327,15 @@ def check_mnemonic(text: str, payload: Dict[str, Any], style: str) -> List[str]:
 
 
 def tidy_mnemonic(text: str, payload: Dict[str, Any]) -> str:
-    """Drops a contrast section written for a card that listed no look-alikes: with nothing
-    to contrast against, the model contrasts the word's own kanji with each other."""
+    """Drops a contrast section written for a card that listed no look-alikes (with nothing
+    to contrast against, the model contrasts the word's own kanji with each other), and the
+    "?" placeholder for a rare part where the model wrote it like a character."""
+    # The placeholder for a rare part, copied as if it were its character: "sword (?)", "? (snare)"
+    text = re.sub(r"\s*\(\?\)", "", text or "")
+    text = re.sub(r"(?<![^\s(])\?\s*\(([A-Za-z][^)]*)\)", r"\1", text)
     if payload.get("confusables"):
         return text
-    blocks = re.split(r"(?m)^(?=#{2,4} )", text or "")
+    blocks = re.split(r"(?m)^(?=#{2,4} )", text)
     kept = [b for b in blocks if not (b.startswith("#") and "Contrast" in b.split("\n", 1)[0])]
     return "".join(kept).strip()
 

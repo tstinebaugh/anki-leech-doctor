@@ -234,3 +234,9 @@ def test_a_rare_part_with_no_name_is_sent_without_its_character():
     assert "𠃌" not in json.dumps(payload, ensure_ascii=False)
     # 黴 is 微 with 黒 for 几
     assert [p for p, _ in mnemonic_prompt.component_parts("黴")] == ["彳", "山", "一", "黒", "攵"]
+
+
+def test_a_copied_placeholder_is_removed_but_real_questions_stay():
+    tidy = mnemonic_prompt.tidy_mnemonic
+    assert tidy("A bath for your ? (snare) and a sharp sword (?) here.", {}) == "A bath for your snare and a sharp sword here."
+    assert tidy('You ask "full, sat, oh?" (ふるさと). Really? (本当)', {}) == 'You ask "full, sat, oh?" (ふるさと). Really? (本当)'
