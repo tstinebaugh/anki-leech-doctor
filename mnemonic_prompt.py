@@ -324,6 +324,31 @@ def tidy_mnemonic(text: str, payload: Dict[str, Any]) -> str:
     return "".join(kept).strip()
 
 
+# Headings the app's mnemonics (this prompt and the older ones) start with.
+_SAVED_MNEMONIC_START = re.compile(
+    r"TL;DR(?:\s|&nbsp;|</?\w+[^>]*>)*Hook|RTK Synthesis|Etymological Synthesis|Cinematic Synthesis|"
+    r"Rapid Mnemonic Link|Target Vocabulary|Vocabulary Breakdown|Here is your [^<\n]{0,80}mnemonic", re.I)
+_BLOCK_START = re.compile(r"<(?:h[1-6]|p|div|li|ul|ol)\b[^>]*>|<br\s*/?>|<hr\s*/?>|\n", re.I)
+_TRAILING_SEPARATORS = re.compile(r"(?:\s|&nbsp;|<br\s*/?>|<hr\s*/?>|<p>\s*</p>|<div>\s*</div>|-{3,}|<p>\s*-{3,}\s*</p>)+$", re.I)
+
+
+def split_saved_mnemonics(notes: str) -> Tuple[str, str]:
+    """(the learner's own notes, the generated mnemonic(s) after them) from a notes field.
+    Mnemonics are appended to the notes, so everything from the first mnemonic heading
+    on is generated; the text before it is kept. ("", "") parts when there is none."""
+    notes = notes or ""
+    found = _SAVED_MNEMONIC_START.search(notes)
+    if not found:
+        return notes, ""
+    start = 0
+    for m in _BLOCK_START.finditer(notes, 0, found.start()):
+        start = m.end() if m.group(0).lower().startswith(("<br", "<hr", "\n")) else m.start()
+    # A heading's markdown or emoji ("### 🎯 ", "## 1. ") before the marker belongs to it
+    kept = _TRAILING_SEPARATORS.sub("", notes[:start])
+    kept = re.sub(r"(?:<(?:h[1-6]|p|div|b|strong)[^>]*>\s*)+$", "", kept, flags=re.I)
+    return _TRAILING_SEPARATORS.sub("", kept), notes[len(kept):].strip()
+
+
 def _sections(text: str) -> List[Tuple[str, str]]:
     out: List[Tuple[str, str]] = []
     for block in re.split(r"(?m)^(?=#{2,4} )", text or ""):

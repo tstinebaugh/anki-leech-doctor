@@ -196,3 +196,18 @@ def test_kanji_lookup_accepts_a_card_listing_variant_forms():
     anki = AnkiClient()
     with patch.object(anki, "invoke", side_effect=lambda action, **p: [3] if action == "findCards" else [card]):
         assert anki.get_kanji_details(["剥"], deck_name="Kanji")["剥"]["keyword"] == "peel off"
+
+
+def test_saved_mnemonics_are_split_from_the_learners_own_notes():
+    split = mnemonic_prompt.split_saved_mnemonics
+    html = "<p>JLPT Tango N3 item 0602<br>used as 優れている</p><hr><h3>🎯 TL;DR Hook</h3><p>Hook</p>"
+    assert split(html) == ("<p>JLPT Tango N3 item 0602<br>used as 優れている</p>", "<hr><h3>🎯 TL;DR Hook</h3><p>Hook</p>")
+    # Same paragraph, after a line break
+    inline = "<p>JLPT Tango N4 item 0490<br><br>🎯 TL;DR Hook<br></p><p>Hook</p>"
+    assert split(inline)[0] == "<p>JLPT Tango N4 item 0490"
+    # Older formats: markdown, a bold TL;DR, numbered story headings
+    md = "JLPT Tango N4 item 0519\n\n---\n\n### 1. The RTK Synthesis Story: Scandal\nStory"
+    assert split(md) == ("JLPT Tango N4 item 0519", "---\n\n### 1. The RTK Synthesis Story: Scandal\nStory")
+    assert split("item 0823\n\n---&nbsp;<div>🎯 <b>TL;DR</b> Hook\nHook</div>")[0] == "item 0823"
+    assert split("<p>Just my own note.</p>") == ("<p>Just my own note.</p>", "")
+    assert split("<h3>🎯 TL;DR Hook</h3><p>Hook</p>") == ("", "<h3>🎯 TL;DR Hook</h3><p>Hook</p>")
