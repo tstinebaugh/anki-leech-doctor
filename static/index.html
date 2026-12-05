@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="alternate icon" type="image/x-icon" href="/static/favicon.ico">
   <link rel="apple-touch-icon" href="/static/favicon.svg">
-  <link rel="stylesheet" href="/static/style.css?v=20261124_v6">
+  <link rel="stylesheet" href="/static/style.css?v=20261204_v3">
   <!-- Pinned with integrity hashes: a changed or compromised file won't run -->
   <script src="https://cdn.jsdelivr.net/npm/marked@18.1.3/lib/marked.umd.js" integrity="sha384-tp/syYhgK+FeVVrz2SPmgKX5atVZ8P8hReAvOPUn58M265VNy1IbdmZAY7Jmd0gF" crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/dompurify@3.4.17/dist/purify.min.js" integrity="sha384-P0JNneQf81HOl9VwNXK76cQ9VMD6Nfsnepxb0cCOg8+UzEdzgPHAPV4wVQrvYQSx" crossorigin="anonymous"></script>
@@ -73,6 +73,11 @@
         <div class="menu-item-group actions-group">
           <button id="btn-open-mine-modal" class="btn-mine-nav" title="Mine New Vocab Word (Shortcut: N or M)">
             <span class="mine-icon">⛏️</span> <span class="mine-nav-text">+ Mine New Word</span>
+          </button>
+          <button id="btn-open-batch" class="btn-settings-nav btn-batch-nav" title="Batch jobs: mnemonics and sentences for many cards in the background">
+            <span class="settings-icon">📦</span>
+            <span class="settings-nav-text">Batch</span>
+            <span id="batch-nav-badge" class="batch-nav-badge hidden" title="Cards waiting for review"></span>
           </button>
           <button id="btn-open-settings" class="btn-settings-nav" title="Settings & System Health">
             <span class="settings-icon">⚙️</span>
@@ -421,6 +426,46 @@
       <span class="cards-loading-spinner" aria-hidden="true"></span>
       <span class="cards-loading-label">Loading cards…</span>
     </div>
+
+    <!-- BATCH JOBS SCREEN (shown instead of the card workspace at #batch; see batch.js) -->
+    <main id="batch-view" class="batch-view hidden" aria-labelledby="batch-view-title">
+      <div class="batch-header">
+        <div>
+          <h2 id="batch-view-title">📦 Batch Jobs</h2>
+          <p class="subtitle">Mnemonics and example sentences for many cards, several cards per Gemini request. Jobs run in the background and pick up again after the daily quota resets.</p>
+        </div>
+        <div class="batch-header-actions">
+          <button type="button" id="btn-batch-back" class="btn-ghost">← Back to Cards</button>
+          <button type="button" id="btn-batch-new" class="btn-primary">+ New Job</button>
+        </div>
+      </div>
+
+      <div class="batch-status-row glass-card">
+        <div class="batch-runner-state" id="batch-runner-state" aria-live="polite">
+          <span class="batch-runner-dot"></span> <span id="batch-runner-activity">Loading…</span>
+        </div>
+        <div class="batch-budget">
+          <div class="batch-budget-text">
+            Batch requests today: <strong id="batch-budget-used">0</strong> of
+            <input type="number" id="batch-budget-input" class="input-text-sm batch-budget-input" min="0" max="10000" step="10" aria-label="Daily batch request budget" title="Gemini requests batch jobs may use per day (0 = no limit). The rest of the free quota stays for the buttons in the app.">
+            <button type="button" id="btn-batch-budget-save" class="btn-tiny hidden">Save</button>
+            <span class="batch-budget-reset" id="batch-budget-reset"></span>
+          </div>
+          <div class="batch-meter" aria-hidden="true"><div class="batch-meter-fill" id="batch-budget-fill"></div></div>
+        </div>
+      </div>
+
+      <div class="batch-layout">
+        <section class="batch-jobs" aria-label="Jobs">
+          <div id="batch-jobs-list" class="batch-jobs-list">
+            <div class="empty-state"><p>Loading jobs…</p></div>
+          </div>
+        </section>
+        <section class="batch-detail glass-card" id="batch-detail" aria-label="Job results">
+          <div class="empty-state"><p>Pick a job to review its cards.</p></div>
+        </section>
+      </div>
+    </main>
 
     <!-- BOTTOM ACTION FOOTER -->
     <footer class="bottom-bar">
@@ -875,10 +920,94 @@
     </div>
   </div>
 
+  <!-- NEW BATCH JOB MODAL -->
+  <div id="batch-new-modal" class="modal-overlay hidden">
+    <div class="modal-card modal-card-batch glass-card" role="dialog" aria-modal="true" aria-labelledby="batch-new-title">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <div class="mining-header-icon">📦</div>
+          <div>
+            <h2 id="batch-new-title">New Batch Job</h2>
+            <p class="subtitle">Pick the cards, then the job works through them in the background.</p>
+          </div>
+        </div>
+        <button type="button" id="btn-close-batch-new" class="btn-icon" aria-label="Close">✕</button>
+      </div>
+      <form id="batch-new-form" class="modal-body">
+        <div class="batch-form-row">
+          <div class="form-group">
+            <label for="batch-deck">Deck</label>
+            <select id="batch-deck" class="select-dropdown"></select>
+          </div>
+          <div class="form-group">
+            <label for="batch-filter">Cards</label>
+            <select id="batch-filter" class="select-dropdown">
+              <option value="leech">🏷️ Tagged leech</option>
+              <option value="leech_active">⚡ Tagged leech, not suspended</option>
+              <option value="leech_suspended">🔴 Suspended leeches</option>
+              <option value="all">📚 Every card</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="batch-query">Anki search</label>
+          <input type="text" id="batch-query" class="input-text batch-query-input" autocomplete="off" spellcheck="false" required>
+          <small class="form-help" id="batch-query-count">Built from the deck and cards above; you can edit it.</small>
+        </div>
+
+        <div class="form-group">
+          <span class="batch-form-label" id="batch-mode-label">Generate</span>
+          <div class="batch-pills" role="radiogroup" aria-labelledby="batch-mode-label">
+            <label class="batch-pill"><input type="radio" name="batch-mode" value="both" checked> 🧠 + ✍️ Mnemonic &amp; sentence</label>
+            <label class="batch-pill"><input type="radio" name="batch-mode" value="sentence"> ✍️ Sentence only</label>
+            <label class="batch-pill"><input type="radio" name="batch-mode" value="mnemonic"> 🧠 Mnemonic only</label>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <span class="batch-form-label" id="batch-apply-label">Write to Anki</span>
+          <div class="batch-pills" role="radiogroup" aria-labelledby="batch-apply-label">
+            <label class="batch-pill"><input type="radio" name="batch-apply" value="review" checked> 👀 After I review each card</label>
+            <label class="batch-pill"><input type="radio" name="batch-apply" value="auto"> ⚡ Automatically</label>
+          </div>
+          <small class="form-help">Mnemonics are added to the card's notes; the new sentence replaces the old one and clears its audio. Written notes are tagged <code>ai::mnemonic</code> / <code>ai::sentence</code>.</small>
+        </div>
+
+        <div class="batch-form-row">
+          <div class="form-group">
+            <label for="batch-chunk">Cards per request</label>
+            <input type="number" id="batch-chunk" class="input-text" min="1" max="20" value="8">
+          </div>
+          <div class="form-group">
+            <label for="batch-jlpt">Sentence level</label>
+            <select id="batch-jlpt" class="select-dropdown">
+              <option value="N5">JLPT N5</option>
+              <option value="N4">JLPT N4</option>
+              <option value="N3">JLPT N3</option>
+              <option value="N2">JLPT N2</option>
+              <option value="N1">JLPT N1</option>
+              <option value="general">General</option>
+            </select>
+          </div>
+        </div>
+        <label class="batch-check"><input type="checkbox" id="batch-skip-done" checked> Skip what's already done (notes tagged <code>ai::mnemonic</code> / <code>ai::sentence</code>)</label>
+        <p class="form-help" id="batch-persona-summary"></p>
+        <p class="batch-estimate" id="batch-estimate" aria-live="polite"></p>
+
+        <div class="modal-footer modal-footer-mining">
+          <button type="button" id="btn-batch-count" class="btn-ghost">Count Cards</button>
+          <button type="button" id="btn-cancel-batch-new" class="btn-ghost">Cancel</button>
+          <button type="submit" id="btn-create-batch" class="btn-primary">Start Job</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- TOAST NOTIFICATION CONTAINER -->
   <div id="toast-container" class="toast-container"></div>
 
-  <script src="/static/app.js?v=20261124_v6"></script>
+  <script src="/static/app.js?v=20261204_v3"></script>
+  <script src="/static/batch.js?v=20261204_v3"></script>
 </body>
 </html>
 

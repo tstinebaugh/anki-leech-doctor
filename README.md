@@ -36,8 +36,10 @@ Choose from 4 distinct mnemonic generation modes:
 - **🎬 Cinematic**: High-intensity, sensory-rich dramatic storytelling.
 - **🧘 Minimalist**: Ultra-condensed rapid flashcard links.
 
+Every mode follows the same rules, on the card screen and in batch jobs alike (`mnemonic_prompt.py`): the story is built from each kanji's real components (from the bundled IDS decomposition data) using your RTK keywords for them, the parts act on each other in one scene that ends on the meaning, and an English sound-alike of the reading happens inside that scene. The research behind these rules is in [docs/design/0005-mnemonic-prompt.md](docs/design/0005-mnemonic-prompt.md).
+
 ### 3. 🀄 Universal Kanji & RTK Strategy
-- **Hybrid Mode**: Seamlessly pulls your personal stories and keywords from your Anki Kanji deck (e.g., *01 NihongoShark.com: Kanji* or *RTK*). If a kanji isn't in your deck (e.g. `嬉`), the AI automatically decomposes it and synthesizes a mnemonic on the fly without hallucination.
+- **Hybrid Mode**: Seamlessly pulls your personal stories and keywords from your Anki Kanji deck (e.g., *01 NihongoShark.com: Kanji* or *RTK*). If a kanji isn't in your deck (e.g. `嬉`), its components still come from the bundled IDS data (嬉 = 女 + 喜), so the AI builds on the real parts instead of guessing them.
 - **✨ AI Decomposition Only**: No kanji deck installed? No problem! The AI breaks down any kanji into its fundamental radicals dynamically.
 
 ### 4. ⛏️ 1-Click Vocabulary & Grammar Mining
@@ -73,6 +75,13 @@ Choose from 4 distinct mnemonic generation modes:
 ### 9. 📝 Direct Note Editing & 1-Click Anki Sync
 - **Inline Editors**: Edit notes (<kbd>E</kbd>) or example sentences directly in the interface.
 - **🟢 Unsuspend & Unleech**: Removes the `leech` tag and unsuspends the card into your active review queue.
+
+### 10. 📦 Batch Jobs (background, several cards per request)
+- **Whole decks, not one card at a time**: open **📦 Batch** in the navbar, pick a deck and which cards (leeches, suspended leeches, or every card) or type any Anki search, and choose *mnemonic & sentence*, *sentence only* or *mnemonic only*.
+- **Several cards per Gemini request** (8 by default, up to 20). The free tier limits requests per day, not cards, so this gets far more out of the daily quota than one request per mnemonic and per sentence.
+- **Runs in the background** inside the server and survives restarts. When the quota runs out it waits for the reset (midnight Pacific) and carries on by itself. A **daily batch budget** (100 requests by default) leaves the rest of the quota for the buttons in the app.
+- **Review first or write automatically**: review each card's mnemonic and sentence (edit, regenerate or skip it) and write them one by one or all at once, or let the job write them to Anki as they arrive. Mnemonics are added to the card's notes; the new sentence replaces the old one and clears its audio.
+- **Never twice**: written notes are tagged `ai::mnemonic` / `ai::sentence`, and new jobs skip what's already done. A card whose sentence fails the furigana and bold checks goes back in the queue with what was wrong, and only the missing part is asked for again. See [`docs/design/0004-batch-jobs.md`](docs/design/0004-batch-jobs.md).
 
 ---
 

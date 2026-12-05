@@ -16,7 +16,10 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
-from sqlalchemy import DateTime, Index, String, Text, TypeDecorator, case, create_engine, delete, event, func, select
+from sqlalchemy import (
+    DateTime, ForeignKey, Index, String, Text, TypeDecorator, UniqueConstraint, case, create_engine, delete, event,
+    func, select,
+)
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
@@ -114,6 +117,57 @@ class GeminiModel(Base):
     thinking: Mapped[Optional[bool]]
     first_seen_at: Mapped[datetime] = mapped_column(UTCDateTime())
     last_seen_at: Mapped[datetime] = mapped_column(UTCDateTime())
+
+
+class BatchJob(Base):
+    """A background job that writes mnemonics and/or example sentences for many notes,
+    several notes per Gemini request (batch_jobs.py). Survives restarts: the runner picks
+    up any job left running or waiting for quota."""
+
+    __tablename__ = "batch_jobs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(200))
+    query: Mapped[str] = mapped_column(Text)  # the Anki search that picked the notes
+    mode: Mapped[str] = mapped_column(String(20))  # both, mnemonic, sentence
+    # queued (notes not loaded yet), running, waiting (for quota), paused, done, cancelled, failed
+    status: Mapped[str] = mapped_column(String(20), default="queued")
+    apply_mode: Mapped[str] = mapped_column(String(20), default="review")  # review or auto
+    chunk_size: Mapped[int] = mapped_column(default=8)
+    # Personas, JLPT level, mnemonic style and tone, frozen when the job was created
+    settings: Mapped[str] = mapped_column(Text, default="{}")
+    requests: Mapped[int] = mapped_column(default=0)  # Gemini requests this job has made
+    last_error: Mapped[Optional[str]] = mapped_column(Text)
+    resume_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime())  # while waiting for quota
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    finished_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime())
+
+
+class BatchItem(Base):
+    """One note in a batch job: its input as it was when the job loaded it, and the result."""
+
+    __tablename__ = "batch_items"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("batch_jobs.id", ondelete="CASCADE"))
+    note_id: Mapped[int]
+    card_id: Mapped[Optional[int]]
+    vocab: Mapped[str] = mapped_column(String(200), default="")
+    # pending, ready (generated, waiting for review), applied (written to Anki), failed, skipped
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    card: Mapped[str] = mapped_column(Text, default="{}")  # JSON: reading, meaning, sentence, kanji stories...
+    mnemonic: Mapped[Optional[str]] = mapped_column(Text)
+    sentence: Mapped[Optional[str]] = mapped_column(Text)  # JSON: sentKanji, sentFurigana, sentEng, ...
+    error: Mapped[Optional[str]] = mapped_column(Text)
+    attempts: Mapped[int] = mapped_column(default=0)
+    generated_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime())
+    applied_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime())
+
+    __table_args__ = (
+        Index("ix_batch_items_job_status", "job_id", "status"),
+        UniqueConstraint("job_id", "note_id", name="uq_batch_items_job_note"),
+    )
 
 
 @dataclass
@@ -341,7 +395,7 @@ class Database:
     def clear(self) -> None:
         """Empties every table (used by tests)."""
         with self.Session.begin() as s:
-            for table in (GeminiCall, ModelCooldown, ModelQuota, GeminiModel):
+            for table in (BatchItem, BatchJob, GeminiCall, ModelCooldown, ModelQuota, GeminiModel):
                 s.execute(delete(table))
 
 
@@ -366,6 +420,7 @@ def _sqlite_pragmas(dbapi_connection, _record) -> None:
     # WAL lets the usage page read while a Gemini call is being logged
     cur.execute("PRAGMA journal_mode=WAL")
     cur.execute("PRAGMA busy_timeout=5000")
+    cur.execute("PRAGMA foreign_keys=ON")  # deleting a batch job deletes its items
     cur.close()
 
 

@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from fastapi import FastAPI, HTTPException
@@ -20,7 +21,10 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from anki_client import AnkiClient, JLPT_LEVELS, grammar_deck_name, normalize_jlpt_level
+import batch_jobs
+from db import get_database
 from config_defaults import DEFAULT_CONFIG
+import mnemonic_prompt
 import model_catalog
 from gemini_client import (
     GeminiBusyError, GeminiClient, GeminiQuotaError, list_openai_compat_models, model_health, performance_report,
@@ -51,7 +55,16 @@ def http_error(e: Exception) -> HTTPException:
     return HTTPException(status_code=500, detail=str(e))
 
 
-app = FastAPI(title="Anki Leech Doctor & Mnemonic Studio")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    # Background batch jobs (see batch_jobs.py) run inside the server process
+    if batch_jobs.runner_enabled():
+        batch_runner.start()
+    yield
+    await batch_runner.stop()
+
+
+app = FastAPI(title="Anki Leech Doctor & Mnemonic Studio", lifespan=lifespan)
 
 # Only answer requests addressed to this machine. Blocks DNS-rebinding attacks, where a
 # web page points its own hostname at 127.0.0.1 to reach local apps. Add hosts (comma
@@ -64,6 +77,33 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
 anki = AnkiClient()
 gemini = GeminiClient()
 rag = MultiVectorRAG()
+
+
+def _kanji_stories(kanji: List[str]) -> Dict[str, Dict[str, Any]]:
+    """Kanji stories from your kanji deck for batch prompts; none in AI-only mode."""
+    if gemini.kanji_strategy == "ai_only":
+        return {}
+    return anki.get_kanji_details(kanji, deck_name=gemini.kanji_deck_name)
+
+
+async def _with_component_keywords(word: str, details: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """The card's kanji-deck entries plus the learner's keywords for the kanji's components
+    (揃 → 前 "in front"), so the mnemonic builds on the words they review by."""
+    missing = [c for c in mnemonic_prompt.component_chars(word) if c not in (details or {})]
+    if not missing:
+        return details or {}
+    try:
+        found = await asyncio.to_thread(_kanji_stories, missing)
+    except Exception as e:  # Anki closed: the parts still get their shapes, just not the keywords
+        logger.info("No component keywords for %s: %s", word, e)
+        found = {}
+    return {**found, **(details or {})}
+
+
+batch_runner = batch_jobs.BatchRunner(
+    lambda: batch_jobs.BatchStore(get_database()), gemini, anki, kanji_lookup=_kanji_stories
+)
+app.include_router(batch_jobs.create_router(batch_runner))
 
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 os.makedirs(STATIC_DIR, exist_ok=True)
@@ -490,7 +530,8 @@ async def generate_mnemonic(req: MnemonicRequest):
             vocab_kanji=req.vocabKanji,
             vocab_furigana=req.vocabFurigana,
             vocab_def=req.vocabDef,
-            kanji_details=req.kanjiDetails,
+            kanji_details=req.kanjiDetails if req.cardType == "grammar"
+            else await _with_component_keywords(req.vocabKanji, req.kanjiDetails),
             notes=req.notes or "",
             custom_instructions=req.customInstructions or "",
             mnemonic_style=req.mnemonicStyle,

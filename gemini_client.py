@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 logger = logging.getLogger(__name__)
 
 from config_defaults import CONFIG_PATH as DEFAULT_CONFIG_PATH, DEFAULT_CONFIG
+import mnemonic_prompt
 import model_catalog
 from db import Database, get_database
 from furigana import clean_sentence_pair, kanji_without_reading, normalize_furigana
@@ -51,6 +52,9 @@ COOLDOWN_MAX = 600.0
 COOLDOWN_NOT_FOUND = 3600.0
 COOLDOWN_QUOTA_MAX = 26 * 3600.0  # a daily quota resets within a day; ignore anything longer
 QUOTA_RESET_TZ = "America/Los_Angeles"  # Gemini's daily quotas reset at midnight Pacific
+# A request for a whole chunk of cards writes thousands of tokens: allow minutes, not seconds
+BATCH_ATTEMPT_TIMEOUT = 180.0
+BATCH_TIME_BUDGET = 420.0
 
 # ---- OpenAI-compatible fallback provider ----------------------------------------------------
 # When every Gemini model is out of quota, overloaded or timed out, one OpenAI-compatible
@@ -542,6 +546,35 @@ def validate_persona_sentence(parsed: Dict[str, Any], vocab_kanji: str, is_gramm
     is_valid = len(errors) == 0
     return is_valid, errors
 
+# The mnemonic prompt lives in mnemonic_prompt (shared with batch jobs); re-exported here.
+mnemonic_style_parts = mnemonic_prompt.mnemonic_style_parts
+
+
+_FOOTER_MARKERS = ("why this works", "why this sticks", "why it works")
+
+
+def clean_mnemonic_text(text: str) -> str:
+    """Drops the chatty intro ("Here is...") and "Why this works" footer models sometimes add."""
+    lines = (text or "").strip().split("\n")
+    while lines and lines[0].lower().startswith(("here is", "here's", "sure", "certainly")):
+        lines.pop(0)
+        if lines and not lines[0].strip():
+            lines.pop(0)
+    cleaned = "\n".join(lines).strip()
+    lower = cleaned.lower()
+    cut = min(
+        (i for i in (_footer_index(lower, m) for m in _FOOTER_MARKERS) if i is not None),
+        default=None,
+    )
+    return cleaned[:cut].strip() if cut is not None else cleaned
+
+
+def _footer_index(lower: str, marker: str) -> Optional[int]:
+    """Where a footer heading such as '### Why this works' or '**Why this works' starts."""
+    m = re.search(r"#{1,3} " + re.escape(marker) + r"|\*\*" + re.escape(marker), lower)
+    return m.start() if m else None
+
+
 def _outcome_for(status: int, daily_quota: bool) -> str:
     if status == 429:
         return "quota" if daily_quota else "rate_limited"
@@ -865,9 +898,16 @@ class GeminiClient:
         return default_fallback
 
     async def _call_gemini(
-        self, contents: List[Dict[str, Any]], system_instruction: Optional[str] = None, task: str = ""
+        self, contents: List[Dict[str, Any]], system_instruction: Optional[str] = None, task: str = "", *,
+        max_output_tokens: Optional[int] = None, json_output: bool = False,
+        attempt_timeout: Optional[float] = None, time_budget: Optional[float] = None,
     ) -> str:
-        """Asks the configured model, falling back to others; `task` labels the call log."""
+        """Asks the configured model, falling back to others; `task` labels the call log.
+
+        Batch requests (several cards at once) pass a larger output limit and longer timeouts:
+        a reply for ten cards takes far longer than the 1-10s a single card does."""
+        budget = time_budget or TOTAL_TIME_BUDGET
+        provider_kwargs = {"max_tokens": max_output_tokens, "min_timeout": attempt_timeout}
         if not self.api_key:
             raise ValueError("Gemini API key is not configured. Please set your API key in the UI settings or config.json.")
 
@@ -875,14 +915,14 @@ class GeminiClient:
         candidates_in_order = self.candidate_models()
         models_to_try, blocked = model_health.order(candidates_in_order, demote=_models_at_daily_limit(candidates_in_order))
         level = self.config.get("thinkingLevel") or DEFAULT_CONFIG["thinkingLevel"]
-        deadline = time.monotonic() + TOTAL_TIME_BUDGET
+        deadline = time.monotonic() + budget
 
         errors_by_model: Dict[str, str] = {
             m: f"skipped, {model_health.reason(m) or 'unavailable'} {describe_until(model_health.available_at(m))}"
             for m in blocked
         }
         if not models_to_try:
-            provider = await self._call_openai_compat(contents, system_instruction, task, errors_by_model)
+            provider = await self._call_openai_compat(contents, system_instruction, task, errors_by_model, **provider_kwargs)
             if provider.text:
                 return provider.text
             if provider.busy:
@@ -902,7 +942,7 @@ class GeminiClient:
         for model_name in models_to_try:
             remaining = deadline - time.monotonic()
             if remaining < 3:
-                errors_by_model[model_name] = f"not tried, the {TOTAL_TIME_BUDGET:.0f}s time limit ran out"
+                errors_by_model[model_name] = f"not tried, the {budget:.0f}s time limit ran out"
                 busy = True
                 continue
             cooling = model_health.cooldown_left(model_name)
@@ -915,12 +955,12 @@ class GeminiClient:
             def log(outcome: str, **fields: Any) -> None:
                 _log_call(model_name, task, outcome, started_at, t0, **fields)
 
-            attempt_timeout = httpx.Timeout(min(ATTEMPT_TIMEOUT, remaining), connect=CONNECT_TIMEOUT)
+            timeout = httpx.Timeout(min(attempt_timeout or ATTEMPT_TIMEOUT, remaining), connect=CONNECT_TIMEOUT)
             try:
-                async with httpx.AsyncClient(timeout=attempt_timeout) as client:
+                async with httpx.AsyncClient(timeout=timeout) as client:
                     resp = await client.post(
                         f"{GEMINI_API_BASE}/models/{model_name}:generateContent",
-                        json=self._build_payload(contents, system_instruction, thinking),
+                        json=self._build_payload(contents, system_instruction, thinking, max_output_tokens, json_output),
                         headers=self._auth_headers(),
                     )
                     if resp.status_code == 400 and thinking and "thinking" in resp.text.lower():
@@ -929,7 +969,7 @@ class GeminiClient:
                         logger.info(f"{model_name} rejected thinkingConfig {thinking}; retrying with the model default")
                         resp = await client.post(
                             f"{GEMINI_API_BASE}/models/{model_name}:generateContent",
-                            json=self._build_payload(contents, system_instruction, None),
+                            json=self._build_payload(contents, system_instruction, None, max_output_tokens, json_output),
                             headers=self._auth_headers(),
                         )
             except (httpx.ConnectError, httpx.ConnectTimeout) as e:
@@ -937,7 +977,7 @@ class GeminiClient:
                 # the fallback provider may still answer (a local Ollama works offline)
                 log("offline", error=str(e))
                 errors_by_model[model_name] = f"Can't reach the Gemini API ({type(e).__name__})"
-                provider = await self._call_openai_compat(contents, system_instruction, task, errors_by_model)
+                provider = await self._call_openai_compat(contents, system_instruction, task, errors_by_model, **provider_kwargs)
                 if provider.text:
                     return provider.text
                 also = f" The fallback provider failed too: {errors_by_model[self.openai_compat_name]}" if provider.tried else ""
@@ -945,7 +985,7 @@ class GeminiClient:
                     f"Can't reach the Gemini API ({type(e).__name__}). Check your internet connection and try again.{also}"
                 ) from e
             except httpx.TimeoutException:
-                err_msg = f"Request timed out on {model_name} after {attempt_timeout.read:.0f}s"
+                err_msg = f"Request timed out on {model_name} after {timeout.read:.0f}s"
                 errors_by_model[model_name] = err_msg
                 model_health.failed(model_name, reason="timed out")
                 log("timeout", error=err_msg)
@@ -1002,7 +1042,7 @@ class GeminiClient:
             else:
                 logger.warning(f"Gemini call to {model_name} failed: {err_msg}")
 
-        provider = await self._call_openai_compat(contents, system_instruction, task, errors_by_model)
+        provider = await self._call_openai_compat(contents, system_instruction, task, errors_by_model, **provider_kwargs)
         if provider.text:
             return provider.text
         busy = busy or provider.busy
@@ -1019,7 +1059,7 @@ class GeminiClient:
 
     async def _call_openai_compat(
         self, contents: List[Dict[str, Any]], system_instruction: Optional[str], task: str,
-        errors_by_model: Dict[str, str],
+        errors_by_model: Dict[str, str], max_tokens: Optional[int] = None, min_timeout: Optional[float] = None,
     ) -> ProviderResult:
         """Asks the OpenAI-compatible fallback provider, if one is configured and not blocked.
 
@@ -1036,7 +1076,7 @@ class GeminiClient:
 
         base = self.openai_compat_base_url
         local = is_local_url(base)
-        read_timeout = OPENAI_COMPAT_LOCAL_TIMEOUT if local else OPENAI_COMPAT_TIMEOUT
+        read_timeout = max(OPENAI_COMPAT_LOCAL_TIMEOUT if local else OPENAI_COMPAT_TIMEOUT, min_timeout or 0)
         headers = {"Content-Type": "application/json"}
         if self.openai_compat_api_key:
             headers["Authorization"] = f"Bearer {self.openai_compat_api_key}"
@@ -1044,7 +1084,7 @@ class GeminiClient:
             "model": self.openai_compat_model,
             "messages": to_openai_messages(contents, system_instruction),
             "temperature": 0.7,
-            "max_tokens": OPENAI_COMPAT_MAX_TOKENS,
+            "max_tokens": max(max_tokens or 0, OPENAI_COMPAT_MAX_TOKENS),
         }
         logger.info(f"Every Gemini model failed; asking the fallback provider {name} at {base}")
         started_at, t0 = datetime.now(timezone.utc), time.monotonic()
@@ -1115,13 +1155,16 @@ class GeminiClient:
 
     @staticmethod
     def _build_payload(
-        contents: List[Dict[str, Any]], system_instruction: Optional[str], thinking: Optional[Dict[str, Any]]
+        contents: List[Dict[str, Any]], system_instruction: Optional[str], thinking: Optional[Dict[str, Any]],
+        max_output_tokens: Optional[int] = None, json_output: bool = False,
     ) -> Dict[str, Any]:
         generation_config: Dict[str, Any] = {
             "temperature": 0.7,
             # Thinking tokens count towards this limit, so leave room for them
-            "maxOutputTokens": 4096,
+            "maxOutputTokens": max_output_tokens or 4096,
         }
+        if json_output:
+            generation_config["responseMimeType"] = "application/json"
         if thinking:
             generation_config["thinkingConfig"] = thinking
         payload: Dict[str, Any] = {"contents": contents, "generationConfig": generation_config}
@@ -1310,230 +1353,25 @@ Return valid JSON with keys:
         confusable_cards: Optional[List[Dict[str, Any]]] = None,
         card_type: str = "vocab",
     ) -> Dict[str, Any]:
+        """One card's mnemonic, from the same prompt batch jobs use (mnemonic_prompt).
+        `kanji_details` should include the learner's entries for the kanji's components too
+        (mnemonic_prompt.component_chars), so stories use their keywords for the parts."""
         style = (mnemonic_style or self.mnemonic_style).lower()
-        active_tone = tone or self.mnemonic_tone
-
-        if card_type == "grammar":
-            return await self._generate_grammar_mnemonic(
-                pattern=vocab_kanji,
-                meaning=vocab_def,
-                notes=notes,
-                custom_instructions=custom_instructions,
-                style=style,
-                tone=active_tone,
-                confusable_cards=confusable_cards,
-            )
-
-        if style in ["historical", "etymology", "etymological"]:
-            style_mission = (
-                "You are a master Japanese etymologist and kanji historian. "
-                "Your mission is to decompose the constituent kanji into their genuine historical origins, ancient pictographic radicals "
-                "(oracle bone / bronze script roots), and traditional semantic evolutions, weaving them into a deeply fascinating, historically "
-                "grounded memory synthesis that explains WHY the character means what it does."
-            )
-            story_header = "### 🏛️ Etymological Synthesis Story"
-            story_desc = "[Historically grounded narrative explaining the ancient pictographs, radical origins, and character evolution. Always include the actual kanji character alongside its meaning, e.g. 魔 (witch/demon) and 邪 (wicked/crooked)]"
-        elif style == "cinematic":
-            style_mission = (
-                "You are a master cinematic visual storyteller and director. "
-                "Your mission is to craft a high-stakes, cinematic scene rich in sensory detail (colors, lighting, sound effects, textures, and tension) "
-                "blending the kanji primitives/stories into an unforgettable movie moment."
-            )
-            story_header = "### 🎬 Cinematic Synthesis Scene"
-            story_desc = "[High-intensity, sensory-rich cinematic scene blending the constituent kanji elements into a vivid movie moment. Always include the actual kanji character alongside its keyword, e.g. 魔 (witch) and 邪 (wicked)]"
-        elif style == "minimalist":
-            style_mission = (
-                "You are a minimalist memory coach. "
-                "Your mission is to create ultra-condensed, rapid-fire mnemonic associations stripped of all fluff, "
-                "focusing purely on direct radical-to-meaning bridges and instant phonetic triggers for high-speed flashcard review."
-            )
-            story_header = "### ⚡ Rapid Mnemonic Link"
-            story_desc = "[Ultra-concise, rapid-association bridge directly linking each kanji character to the meaning, e.g. 魔 (witch) + 邪 (wicked) = obstruction/nuisance]"
-        else:
-            # Default: Playful / Modern
-            style_mission = (
-                "You are an elite Japanese language mnemonics coach and RTK (Remembering the Kanji) expert. "
-                "Your mission is to synthesize the user's personal RTK kanji keywords and their custom "
-                "kanji stories into an unforgettable, high-impact composite mnemonic for the target vocabulary word."
-            )
-            story_header = "### 🧠 RTK Synthesis Story"
-            story_desc = "[Entertaining, vivid composite narrative blending the constituent kanji keywords/stories into the meaning. Always include the actual kanji character alongside its keyword, e.g. 魔 (witch) and 邪 (wicked)]"
-
-        contrast_instruction = (
-            f"   - **🔍 Contrast & Disambiguation Hook**: Explicitly contrast the Target word against each of the {len(confusable_cards)} conflicting cards selected from the deck (highlighting differing radicals, pronunciations, or nuances to permanently eliminate interference).\n"
-        ) if confusable_cards else ""
-
-        system_instruction = (
-            f"{style_mission}\n\n"
-            "CRITICAL RULES:\n"
-            "1. If a constituent kanji was not found in the user's RTK deck or deck lookup is disabled, do NOT say 'Unknown' or treat 'Unknown' as a concept. Instead, naturally decompose the kanji into its standard primitives/radicals on the fly (e.g. 女 woman + 喜 rejoice/drum for 嬉) and weave them directly into your synthesis.\n"
-            "2. **Explicit Kanji Character Anchoring**: When referencing constituent kanji keywords or radicals inside the TL;DR Hook and Synthesis Story, ALWAYS explicitly include the actual Japanese kanji character directly alongside its English keyword/concept (e.g. write '魔 (witch)' and '邪 (wicked)', '現 (present) + 金 (money)', or '牙 (tusk)'). Never refer to a keyword in isolation without its corresponding kanji character.\n"
-            "3. NO introductory chatter, greetings, or filler lines (do NOT say 'Here is your elite mnemonic synthesis...', 'Sure, here is...', etc.). Start directly with the TL;DR Hook.\n"
-            "4. NO meta-commentary or concluding fluff at the end (do NOT include 'Why this works for you', 'Why this sticks', 'Breakdown', etc.).\n"
-            "5. Structure the output strictly in this exact order:\n"
-            "   - **🎯 TL;DR Hook**: A punchy 1-sentence summary combining the kanji characters/meanings (e.g. 魔 witch + 邪 wicked), reading pun, and definition for rapid Anki flashcard review.\n"
-            f"   - **{story_header.replace('### ', '')}**: The core synthesis story according to the chosen style, explicitly tagging each kanji character.\n"
-            "   - **🔊 Phonetic Reading Link**: An English sound-alike pun/bridge explicitly connecting the kana reading to the situation.\n"
-            f"{contrast_instruction}"
-            f"Mnemonic Tone / Style Guidelines: {active_tone}\n"
-            f"User Persona Context: {self.persona}\n"
-            "Keep the output clean, direct, punchy, and distraction-free."
-        )
-
-        kanji_summary_lines = []
-        for k, info in (kanji_details or {}).items():
-            if not info or not info.get("found") or not info.get("keyword") or info.get("keyword") in ["Unknown", "Error", "None", "N/A"]:
-                kanji_summary_lines.append(
-                    f"- Kanji: 【{k}】 (Not in deck)\n"
-                    f"  Instruction: Decompose the radicals/components of 【{k}】 on the fly and craft a natural, memorable story connecting to the word's meaning."
-                )
-            else:
-                kw = info.get("keyword")
-                story = info.get("myStory") or info.get("koohiiStory1") or info.get("heisigStory") or "No custom story recorded."
-                kanji_summary_lines.append(f"- Kanji: 【{k}】 (Keyword: \"{kw}\")\n  User's Story/Mnemonic: {story}")
-
-        kanji_section = "\n".join(kanji_summary_lines) if kanji_summary_lines else "None (Kana-only word)"
-
-        confusable_section = ""
-        if confusable_cards:
-            conf_lines = []
-            for i, c in enumerate(confusable_cards, 1):
-                vk = c.get("vocabKanji", "")
-                vf = c.get("vocabFurigana", "")
-                vd = c.get("vocabDef", "")
-                deck = c.get("deckName", "").split("::")[-1]
-                reasons = ", ".join(c.get("collisionReasons", [])) or "Similar card in deck"
-                conf_lines.append(f"{i}. 【{vk}】 ({vf}) [{deck}] - '{vd}'\n   Interference: {reasons}")
-            confusable_section = "\nConfusable / Conflicting Cards Selected from User's Deck:\n" + "\n".join(conf_lines) + "\n"
-
-        prompt = f"""
-Target Vocabulary: {vocab_kanji}
-Reading/Furigana: {vocab_furigana}
-English Meaning: {vocab_def}
-
-Constituent Kanji & Stories:
-{kanji_section}
-{confusable_section}
-Existing Card Notes:
-{notes if notes else 'None'}
-
-Custom User Instruction / Context:
-{custom_instructions if custom_instructions else 'None'}
-
-Generate the mnemonic formatted strictly as follows (no intro sentence, no 'Why this works' section at the end):
-
-### 🎯 TL;DR Hook
-[1-sentence rapid-review punchline linking kanji characters & keywords (e.g. 魔 witch + 邪 wicked) + reading pun + definition]
-
-{story_header}
-{story_desc}
-
-### 🔊 Phonetic Reading Link
-[Clever English sound-alike pun connecting the reading to the scene]
-"""
-        if confusable_cards:
-            prompt += f"""
-### 🔍 Contrast & Disambiguation Hook
-[1-3 sentences explicitly contrasting the target word against all {len(confusable_cards)} selected confusable card(s) above, highlighting differing radicals, pronunciations, and nuance to permanently eliminate interference]
-"""
-
-        contents = [{"role": "user", "parts": [{"text": prompt}]}]
-        mnemonic_text = await self._call_gemini(contents, system_instruction=system_instruction, task="mnemonic")
-        
-        # Clean up any stray conversational intro lines or footer sections if model generated them
-        lines = mnemonic_text.strip().split("\n")
-        while lines and (
-            lines[0].lower().startswith("here is")
-            or lines[0].lower().startswith("here's")
-            or lines[0].lower().startswith("sure")
-            or lines[0].lower().startswith("certainly")
-        ):
-            lines.pop(0)
-            if lines and not lines[0].strip():
-                lines.pop(0)
-        
-        cleaned_text = "\n".join(lines).strip()
-        
-        # Strip out any trailing "Why this works for you" / "Why this sticks" section
-        for footer_marker in [
-            "### Why this works", "## Why this works", "# Why this works", "**Why this works",
-            "### Why this sticks", "## Why this sticks", "# Why this sticks", "**Why this sticks",
-            "### Why It Works", "## Why It Works", "# Why It Works", "**Why It Works"
-        ]:
-            if footer_marker.lower() in cleaned_text.lower():
-                idx = cleaned_text.lower().find(footer_marker.lower())
-                if idx != -1:
-                    cleaned_text = cleaned_text[:idx].strip()
-
-        return {
-            "vocab": vocab_kanji,
-            "mnemonic": cleaned_text,
-            "style": style
+        card = {
+            "vocabKanji": vocab_kanji,
+            "vocabFurigana": vocab_furigana,
+            "vocabDef": vocab_def,
+            "type": "grammar" if card_type == "grammar" else "vocab",
+            "kanji": kanji_details or {},
+            "notes": notes,
+            "hint": custom_instructions,
+            "confusables": confusable_cards or [],
         }
-
-    async def _generate_grammar_mnemonic(
-        self,
-        pattern: str,
-        meaning: str,
-        notes: str,
-        custom_instructions: str,
-        style: str,
-        tone: str,
-        confusable_cards: Optional[List[Dict[str, Any]]] = None,
-    ) -> Dict[str, Any]:
-        """Memory hook for a grammar point: meaning + formation, no kanji decomposition."""
-        contrast_rule = (
-            "   - **🔍 Contrast & Disambiguation Hook**: Explicitly contrast the target pattern against the confusable patterns/cards listed.\n"
-        ) if confusable_cards else ""
-        system_instruction = (
-            "You are an elite Japanese grammar coach preparing a learner for the JLPT. "
-            "Create an unforgettable memory hook for a GRAMMAR POINT (not a vocabulary word). "
-            "Focus on what the pattern means, how it attaches (formation), and the nuance that separates it from look-alike patterns. "
-            "Do NOT decompose kanji or radicals.\n"
-            "CRITICAL RULES:\n"
-            "1. NO introductory chatter or concluding fluff. Start directly with the TL;DR Hook.\n"
-            "2. Structure the output strictly in this order:\n"
-            "   - **🎯 TL;DR Hook**: One punchy sentence tying the pattern's sound/shape to its meaning.\n"
-            "   - **🎬 Scene**: A short vivid scene (2-4 sentences) that makes the meaning and nuance stick.\n"
-            "   - **🔧 Formation Cue**: A one-line trick for remembering how it attaches (e.g. 'た-form + ばかり = the paint is still wet').\n"
-            f"{contrast_rule}"
-            f"Mnemonic style: {style}. Tone guidelines: {tone}\n"
-            f"User Persona Context: {self.persona}\n"
-        )
-        confusable_section = ""
-        if confusable_cards:
-            lines = [f"- {c.get('vocabKanji', '')}: {c.get('vocabDef', '')}" for c in confusable_cards]
-            confusable_section = "Confusable patterns/cards:\n" + "\n".join(lines) + "\n"
-        prompt = f"""
-Target Grammar Point: {pattern}
-Meaning: {meaning}
-Existing Card Notes (formation / nuance):
-{notes if notes else 'None'}
-{confusable_section}
-Custom User Instruction / Context:
-{custom_instructions if custom_instructions else 'None'}
-
-Generate the mnemonic formatted strictly as follows:
-
-### 🎯 TL;DR Hook
-[1 sentence]
-
-### 🎬 Scene
-[2-4 sentences]
-
-### 🔧 Formation Cue
-[1 line]
-"""
-        if confusable_cards:
-            prompt += "\n### 🔍 Contrast & Disambiguation Hook\n[1-3 sentences]\n"
-        contents = [{"role": "user", "parts": [{"text": prompt}]}]
-        text = await self._call_gemini(contents, system_instruction=system_instruction, task="grammar_mnemonic")
-        lines = text.strip().split("\n")
-        while lines and lines[0].lower().startswith(("here is", "here's", "sure", "certainly")):
-            lines.pop(0)
-            if lines and not lines[0].strip():
-                lines.pop(0)
-        return {"vocab": pattern, "mnemonic": "\n".join(lines).strip(), "style": style}
+        system_instruction = mnemonic_prompt.single_card_instruction(style, tone or self.mnemonic_tone, self.persona)
+        contents = [{"role": "user", "parts": [{"text": mnemonic_prompt.single_card_prompt(card)}]}]
+        task = "grammar_mnemonic" if card["type"] == "grammar" else "mnemonic"
+        text = await self._call_gemini(contents, system_instruction=system_instruction, task=task)
+        return {"vocab": vocab_kanji, "mnemonic": clean_mnemonic_text(text), "style": style}
 
     async def generate_personalized_sentence(
         self,
@@ -1708,6 +1546,42 @@ Return valid JSON with keys: theme_used, sent_kanji, sent_furigana, sent_eng, ra
             "rationale": "",
             "fallback": True
         }
+
+    async def generate_batch(
+        self,
+        cards: List[Dict[str, Any]],
+        personas: Optional[List[str]] = None,
+        jlpt_level: Optional[str] = None,
+        mnemonic_style: Optional[str] = None,
+        tone: Optional[str] = None,
+    ) -> Dict[int, Dict[str, Any]]:
+        """Mnemonics and/or example sentences for several cards in one request.
+
+        Each card is a dict with "id", "needs" (["mnemonic", "sentence"]) and its fields
+        (see batch_prompts.card_payload). Returns batch_prompts.check_results: per card id,
+        the parts that passed the checks and what was wrong with the rest."""
+        import batch_prompts
+
+        parts = [p for p in batch_prompts.PARTS if any(p in c["needs"] for c in cards)]
+        system = batch_prompts.system_instruction(
+            style=mnemonic_style or self.mnemonic_style,
+            tone=tone or self.mnemonic_tone,
+            persona=self.persona,
+            jlpt_level=jlpt_level or self.jlpt_level,
+            personas=personas or [],
+            parts=parts,
+        )
+        contents = [{"role": "user", "parts": [{"text": batch_prompts.user_prompt(cards)}]}]
+        raw = await self._call_gemini(
+            contents,
+            system_instruction=system,
+            task="batch",
+            max_output_tokens=batch_prompts.output_token_limit(cards),
+            json_output=True,
+            attempt_timeout=BATCH_ATTEMPT_TIMEOUT,
+            time_budget=BATCH_TIME_BUDGET,
+        )
+        return batch_prompts.check_results(cards, raw)
 
     async def chat_tutor(
         self,

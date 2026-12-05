@@ -3934,6 +3934,9 @@ function setupEventListeners() {
       return;
     }
 
+    // The card shortcuts act on the card workspace, which the Batch screen replaces (batch.js)
+    if (document.body.classList.contains("batch-mode")) return;
+
     if (e.key === "Enter" && el.unsuspendConfirmModal && !el.unsuspendConfirmModal.classList.contains("hidden")) {
       e.preventDefault();
       unsuspendAndUnleechCurrentCard(true);

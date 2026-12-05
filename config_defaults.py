@@ -70,4 +70,7 @@ DEFAULT_CONFIG = {
     "miningNoteType": DEFAULT_NOTE_TYPE,
     "miningFieldMap": {},
     "persona": DEFAULT_PERSONA,
+    # Gemini requests background batch jobs may use per quota day (midnight Pacific); 0 = no limit.
+    # The rest of the free quota stays available for the buttons in the app.
+    "batchDailyBudget": 100,
 }

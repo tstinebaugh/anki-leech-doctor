@@ -87,7 +87,7 @@ def test_names_pointing_at_a_model_already_tried_are_skipped(database):
 
     plan = {e.model: e for e in fallback_plan("gemini-flash-lite-latest", pool, database, NOW)}
     assert plan["gemini-3.5-flash-lite"].status == "duplicate"
-    assert try_order("gemini-flash-lite-latest", pool, database) == ["gemini-flash-lite-latest", "gemini-3-flash-preview"]
+    assert try_order("gemini-flash-lite-latest", pool, database, NOW) == ["gemini-flash-lite-latest", "gemini-3-flash-preview"]
     # Between two fallbacks, the quicker one is kept
     plan = {e.model: e for e in fallback_plan("gemini-3-flash-preview", ["gemini-flash-lite-latest", "gemini-3.5-flash-lite"], database, NOW)}
     assert (plan["gemini-3.5-flash-lite"].status, plan["gemini-flash-lite-latest"].status) == ("try", "duplicate")

@@ -228,9 +228,10 @@ def fallback_plan(configured: str, pool: List[str], db: Optional[Database],
     return [first] + [e for e in fallbacks if e.status == "try"] + extra + [e for e in fallbacks if e.status != "try"]
 
 
-def try_order(configured: str, pool: List[str], db: Optional[Database]) -> List[str]:
+def try_order(configured: str, pool: List[str], db: Optional[Database],
+              now: Optional[datetime] = None) -> List[str]:
     """The Gemini models to try, in order. Providers are left out: _call_gemini asks them itself."""
-    return [e.model for e in fallback_plan(configured, pool, db)
+    return [e.model for e in fallback_plan(configured, pool, db, now)
             if e.role == "configured" or (e.role == "fallback" and e.status == "try")]
 
 

@@ -415,6 +415,52 @@ class AnkiClient:
 
         return all_parsed_cards
 
+    def notes_for_batch(self, query: str, limit: int = 5000) -> List[Dict[str, Any]]:
+        """Every note an Anki search matches (up to `limit`), with the fields a batch job needs.
+
+        Unlike find_leech_cards this works per note and has no 1000-card cap, so a whole
+        deck can be queued. notesInfo is fetched 500 notes at a time."""
+        note_ids = (self.invoke("findNotes", query=query) or [])[:limit]
+        notes: List[Dict[str, Any]] = []
+        for i in range(0, len(note_ids), 500):
+            chunk = [n for n in self.invoke("notesInfo", notes=note_ids[i:i + 500]) or [] if isinstance(n, dict)]
+            first_cards = [n["cards"][0] for n in chunk if n.get("cards")]
+            deck_of = {
+                cid: deck for deck, cids in (self.invoke("getDecks", cards=first_cards) or {}).items() for cid in cids
+            } if first_cards else {}
+            for n in chunk:
+                fields = {k: v["value"] for k, v in (n.get("fields") or {}).items()}
+                vocab_kanji = pick_field(fields, "vocabKanji").strip()
+                if not vocab_kanji:
+                    continue
+                card_id = (n.get("cards") or [None])[0]
+                tags = n.get("tags") or []
+                deck = deck_of.get(card_id, "")
+                notes.append({
+                    "noteId": n["noteId"],
+                    "cardId": card_id,
+                    "deckName": deck,
+                    "tags": tags,
+                    "isGrammar": "grammar" in (t.lower() for t in tags) or is_grammar_deck(deck),
+                    "vocabKanji": vocab_kanji,
+                    "vocabFurigana": pick_field(fields, "vocabFurigana"),
+                    "vocabDef": pick_field(fields, "vocabDef"),
+                    "sentKanji": pick_field(fields, "sentKanji"),
+                    "sentFurigana": pick_field(fields, "sentFurigana"),
+                    "sentEng": pick_field(fields, "sentEng"),
+                    "notes": pick_field(fields, "notes"),
+                    "kanjiChars": list(dict.fromkeys(KANJI_REGEX.findall(vocab_kanji))),
+                })
+        return notes
+
+    def read_note_roles(self, note_id: int) -> Dict[str, str]:
+        """A note's current values by role (notes, sentKanji, ...), read from Anki now."""
+        info = self.invoke("notesInfo", notes=[int(note_id)])
+        if not info or not isinstance(info[0], dict) or not info[0].get("fields"):
+            raise ValueError(f"Note {note_id} is no longer in Anki.")
+        fields = {k: v["value"] for k, v in info[0]["fields"].items()}
+        return {role: pick_field(fields, role) for role in FIELD_CANDIDATES}
+
     def get_kanji_details(self, kanji_chars: List[str], deck_name: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
         """Looks up each kanji in your kanji story deck (or any deck named *Kanji* if none is set)."""
         kanji_data = {}
