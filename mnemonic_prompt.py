@@ -41,7 +41,10 @@ LEFT_RIGHT_PRIMITIVES = {"阝": ("pinnacle", "city walls")}  # same shape, diffe
 # Rare forms that are a common kanji drawn differently: the learner knows them by that kanji's keyword.
 VARIANTS = {"⺝": "月", "𧾷": "足", "户": "戸", "戶": "戸", "每": "毎", "覀": "西", "⺌": "小", "𤴓": "疋"}
 # Rare parts the IDS data doesn't break down any further.
-SPLITS = {"𡉅": "士冖", "𫷄": "廿巾", "𭷔": "刀牛", "𧈡": "叉虫", "𭤨": "方𠂉"}
+SPLITS = {"𡉅": "士冖", "𫷄": "廿巾", "𭷔": "刀牛", "𧈡": "叉虫", "𭤨": "方𠂉",
+          "𢼸": "山一几攵", "𪑛": "山一黒攵"}  # 微 and 黴 (微 with 黒 for 几)
+# Sent in place of a rare part that has no name: the learner can't read its character.
+UNNAMED_PART = "?"
 # The full kanji a part form comes from: a story may say 竹 for ⺮.
 FULL_FORMS = {"⺮": "竹", "𥫗": "竹", "扌": "手", "氵": "水", "忄": "心", "亻": "人", "刂": "刀", "礻": "示",
               "衤": "衣", "犭": "犬", "灬": "火", "糹": "糸", "訁": "言", "飠": "食", "釒": "金", "⺼": "肉"}
@@ -106,9 +109,9 @@ def rules(style: str, tone: str, persona: str) -> str:
         "2. Use the learner's words. Where a kanji or component has a `keyword`, use exactly that word: it is the "
         "word the learner reviews the kanji by. Build on the learner's `story` when there is one instead of "
         "replacing it; where their story names a part differently, use their name for it. A part with neither "
-        "keyword nor `meaning`: name it as the learner's story does, or by what the shape looks like, never by "
-        "the meaning of some unrelated character it happens to resemble, and don't write its character: it is a "
-        "rare form the learner can't read. Never write 'Unknown'.",
+        "keyword nor `meaning`, or shown as \"?\" (a rare shape the learner can't read): name it as the learner's "
+        "story does, or by what the shape looks like, never by the meaning of some unrelated character it happens "
+        "to resemble, and write no character for it. Never write 'Unknown'.",
         "3. Make the parts interact. The components must DO something to each other in one concrete, visual "
         "scene, and that action must produce the word's meaning. Parts sitting side by side in a list don't stick. "
         "Odd or exaggerated is welcome when it makes the scene distinctive, but a clear interaction matters more.",
@@ -259,6 +262,8 @@ def _kanji_entry(k: str, details: Dict[str, Any]) -> Dict[str, Any]:
         p.update(_learner_words(details.get(part), with_story=False))
         if "keyword" not in p and meaning:
             p["meaning"] = meaning
+        if len(p) == 1 and not _is_common(part):
+            p["part"] = UNNAMED_PART  # its character would only be copied into the mnemonic
         parts.append(p)
     if parts:
         entry["components"] = parts

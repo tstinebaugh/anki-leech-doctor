@@ -225,3 +225,12 @@ def test_check_flags_rare_characters_the_learner_cannot_read():
     problems = mnemonic_prompt.check_mnemonic(text, {**payload, "kanji": [{"kanji": "解", "components": [{"part": "𭷔"}]}]},
                                               "playful")
     assert any("can't read (𭷔)" in p for p in problems)
+
+
+def test_a_rare_part_with_no_name_is_sent_without_its_character():
+    # 成 is 戊 + 𠃌; nobody has a keyword for 𠃌, and the model would copy it
+    payload = mnemonic_prompt.card_payload({"vocabKanji": "成", "kanji": {}})
+    assert payload["kanji"][0]["components"] == [{"part": "戊"}, {"part": "?"}]
+    assert "𠃌" not in json.dumps(payload, ensure_ascii=False)
+    # 黴 is 微 with 黒 for 几
+    assert [p for p, _ in mnemonic_prompt.component_parts("黴")] == ["彳", "山", "一", "黒", "攵"]
