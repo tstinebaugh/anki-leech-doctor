@@ -135,7 +135,8 @@ def _plain(text: str) -> str:
 def _card_for_kanji(cards: List[Dict[str, Any]], kanji: str) -> Optional[Dict[str, Any]]:
     """The card that is about `kanji`. A plain search for 宀 also finds 窓, whose fields
     mention it, so a card whose kanji field is another character doesn't count. Decks
-    without a kanji field can't be checked: their first card is used."""
+    without a kanji field can't be checked: their first card is used. A field may list
+    variant forms ("剥・剝")."""
     has_field = False
     for card in cards:
         fields = card.get("fields") or {}
@@ -143,7 +144,8 @@ def _card_for_kanji(cards: List[Dict[str, Any]], kanji: str) -> Optional[Dict[st
         if name is None:
             continue
         has_field = True
-        if re.sub(r"<[^>]+>", "", fields[name].get("value") or "").strip() == kanji:
+        value = re.sub(r"<[^>]+>", "", fields[name].get("value") or "")
+        if kanji in re.split(r"[・、,/\s]+", value.strip()):  # "剥・剝": a card for both forms
             return card
     return None if has_field or not cards else cards[0]
 

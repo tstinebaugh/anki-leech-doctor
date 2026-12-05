@@ -187,3 +187,12 @@ def test_kanji_lookup_ignores_cards_about_another_kanji():
     # So the part keeps its primitive name instead of "window"
     entry = mnemonic_prompt.card_payload({"vocabKanji": "字", "kanji": details})["kanji"][0]
     assert entry["components"][0] == {"part": "宀", "meaning": "house"}
+
+
+def test_kanji_lookup_accepts_a_card_listing_variant_forms():
+    from anki_client import AnkiClient
+
+    card = {"fields": {"kanji": {"value": "剥・剝"}, "keyword": {"value": "peel off"}}}
+    anki = AnkiClient()
+    with patch.object(anki, "invoke", side_effect=lambda action, **p: [3] if action == "findCards" else [card]):
+        assert anki.get_kanji_details(["剥"], deck_name="Kanji")["剥"]["keyword"] == "peel off"
