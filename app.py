@@ -24,6 +24,7 @@ from anki_client import AnkiClient, JLPT_LEVELS, grammar_deck_name, normalize_jl
 import batch_jobs
 from db import get_database
 from config_defaults import DEFAULT_CONFIG
+import mnemonic_prompt
 import model_catalog
 from gemini_client import (
     GeminiBusyError, GeminiClient, GeminiQuotaError, list_openai_compat_models, model_health, performance_report,
@@ -83,6 +84,20 @@ def _kanji_stories(kanji: List[str]) -> Dict[str, Dict[str, Any]]:
     if gemini.kanji_strategy == "ai_only":
         return {}
     return anki.get_kanji_details(kanji, deck_name=gemini.kanji_deck_name)
+
+
+async def _with_component_keywords(word: str, details: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """The card's kanji-deck entries plus the learner's keywords for the kanji's components
+    (揃 → 前 "in front"), so the mnemonic builds on the words they review by."""
+    missing = [c for c in mnemonic_prompt.component_chars(word) if c not in (details or {})]
+    if not missing:
+        return details or {}
+    try:
+        found = await asyncio.to_thread(_kanji_stories, missing)
+    except Exception as e:  # Anki closed: the parts still get their shapes, just not the keywords
+        logger.info("No component keywords for %s: %s", word, e)
+        found = {}
+    return {**found, **(details or {})}
 
 
 batch_runner = batch_jobs.BatchRunner(
@@ -515,7 +530,8 @@ async def generate_mnemonic(req: MnemonicRequest):
             vocab_kanji=req.vocabKanji,
             vocab_furigana=req.vocabFurigana,
             vocab_def=req.vocabDef,
-            kanji_details=req.kanjiDetails,
+            kanji_details=req.kanjiDetails if req.cardType == "grammar"
+            else await _with_component_keywords(req.vocabKanji, req.kanjiDetails),
             notes=req.notes or "",
             custom_instructions=req.customInstructions or "",
             mnemonic_style=req.mnemonicStyle,

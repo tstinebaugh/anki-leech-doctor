@@ -36,8 +36,10 @@ Choose from 4 distinct mnemonic generation modes:
 - **🎬 Cinematic**: High-intensity, sensory-rich dramatic storytelling.
 - **🧘 Minimalist**: Ultra-condensed rapid flashcard links.
 
+Every mode follows the same rules, on the card screen and in batch jobs alike (`mnemonic_prompt.py`): the story is built from each kanji's real components (from the bundled IDS decomposition data) using your RTK keywords for them, the parts act on each other in one scene that ends on the meaning, and an English sound-alike of the reading happens inside that scene. The research behind these rules is in [docs/design/0005-mnemonic-prompt.md](docs/design/0005-mnemonic-prompt.md).
+
 ### 3. 🀄 Universal Kanji & RTK Strategy
-- **Hybrid Mode**: Seamlessly pulls your personal stories and keywords from your Anki Kanji deck (e.g., *01 NihongoShark.com: Kanji* or *RTK*). If a kanji isn't in your deck (e.g. `嬉`), the AI automatically decomposes it and synthesizes a mnemonic on the fly without hallucination.
+- **Hybrid Mode**: Seamlessly pulls your personal stories and keywords from your Anki Kanji deck (e.g., *01 NihongoShark.com: Kanji* or *RTK*). If a kanji isn't in your deck (e.g. `嬉`), its components still come from the bundled IDS data (嬉 = 女 + 喜), so the AI builds on the real parts instead of guessing them.
 - **✨ AI Decomposition Only**: No kanji deck installed? No problem! The AI breaks down any kanji into its fundamental radicals dynamically.
 
 ### 4. ⛏️ 1-Click Vocabulary & Grammar Mining

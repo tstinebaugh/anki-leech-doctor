@@ -23,7 +23,8 @@ in the server, the runner, works through active jobs one request at a time.
 | `batch_items` | note in a job | the note's fields when loaded (with kanji stories), the results, errors, attempts |
 
 - **Many cards per request.** `batch_prompts` builds one prompt for a chunk of cards with
-  each card's `needs` (mnemonic, sentence or both), asks for a JSON array
+  each card's `needs` (mnemonic, sentence or both), using the card screen's mnemonic rules
+  and card details from `mnemonic_prompt` (see 0005), asks for a JSON array
   (`responseMimeType: application/json`) and raises the output limit with the chunk size.
 - **Every card is checked alone,** with the same sentence checks and fixes as the card
   screen. A card that fails keeps the parts that passed and goes back in the queue with what

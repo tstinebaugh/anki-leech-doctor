@@ -21,6 +21,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import delete, func, select
 
+import mnemonic_prompt
 import model_catalog
 from config_defaults import DEFAULT_CONFIG
 from batch_prompts import MODES
@@ -470,7 +471,10 @@ class BatchRunner:
             items.append(n)
 
         if self.kanji_lookup and any("mnemonic" in n["needs"] for n in items):
-            wanted = sorted({k for n in items if "mnemonic" in n["needs"] for k in n["kanjiChars"]})
+            # The word's kanji and their components, so stories use the learner's keyword for each part
+            chars = {n["noteId"]: list(dict.fromkeys(n["kanjiChars"] + mnemonic_prompt.component_chars(n["vocabKanji"])))
+                     for n in items if "mnemonic" in n["needs"] and not n.get("isGrammar")}
+            wanted = sorted({k for ks in chars.values() for k in ks})
             self.activity = f"Looking up {len(wanted)} kanji stories"
             try:
                 details = await asyncio.to_thread(self.kanji_lookup, wanted)
@@ -478,7 +482,7 @@ class BatchRunner:
                 logger.warning(f"Batch job {job.id}: kanji lookup failed, using AI decomposition: {e}")
                 details = {}
             for n in items:
-                n["kanjiDetails"] = {k: details.get(k) for k in n["kanjiChars"] if details.get(k)}
+                n["kanjiDetails"] = {k: details[k] for k in chars.get(n["noteId"], []) if details.get(k)}
 
         store.add_items(job.id, items)
         skipped = len(notes) - len(items)

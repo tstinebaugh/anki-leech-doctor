@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 logger = logging.getLogger(__name__)
 
 from config_defaults import CONFIG_PATH as DEFAULT_CONFIG_PATH, DEFAULT_CONFIG
+import mnemonic_prompt
 import model_catalog
 from db import Database, get_database
 from furigana import clean_sentence_pair, kanji_without_reading, normalize_furigana
@@ -545,45 +546,8 @@ def validate_persona_sentence(parsed: Dict[str, Any], vocab_kanji: str, is_gramm
     is_valid = len(errors) == 0
     return is_valid, errors
 
-def mnemonic_style_parts(style: str) -> Tuple[str, str, str]:
-    """(mission, story heading, story description) for a mnemonic style (playful by default)."""
-    style = (style or "").lower()
-    if style in ["historical", "etymology", "etymological"]:
-        style_mission = (
-            "You are a master Japanese etymologist and kanji historian. "
-            "Your mission is to decompose the constituent kanji into their genuine historical origins, ancient pictographic radicals "
-            "(oracle bone / bronze script roots), and traditional semantic evolutions, weaving them into a deeply fascinating, historically "
-            "grounded memory synthesis that explains WHY the character means what it does."
-        )
-        story_header = "### 🏛️ Etymological Synthesis Story"
-        story_desc = "[Historically grounded narrative explaining the ancient pictographs, radical origins, and character evolution. Always include the actual kanji character alongside its meaning, e.g. 魔 (witch/demon) and 邪 (wicked/crooked)]"
-    elif style == "cinematic":
-        style_mission = (
-            "You are a master cinematic visual storyteller and director. "
-            "Your mission is to craft a high-stakes, cinematic scene rich in sensory detail (colors, lighting, sound effects, textures, and tension) "
-            "blending the kanji primitives/stories into an unforgettable movie moment."
-        )
-        story_header = "### 🎬 Cinematic Synthesis Scene"
-        story_desc = "[High-intensity, sensory-rich cinematic scene blending the constituent kanji elements into a vivid movie moment. Always include the actual kanji character alongside its keyword, e.g. 魔 (witch) and 邪 (wicked)]"
-    elif style == "minimalist":
-        style_mission = (
-            "You are a minimalist memory coach. "
-            "Your mission is to create ultra-condensed, rapid-fire mnemonic associations stripped of all fluff, "
-            "focusing purely on direct radical-to-meaning bridges and instant phonetic triggers for high-speed flashcard review."
-        )
-        story_header = "### ⚡ Rapid Mnemonic Link"
-        story_desc = "[Ultra-concise, rapid-association bridge directly linking each kanji character to the meaning, e.g. 魔 (witch) + 邪 (wicked) = obstruction/nuisance]"
-    else:
-        # Default: Playful / Modern
-        style_mission = (
-            "You are an elite Japanese language mnemonics coach and RTK (Remembering the Kanji) expert. "
-            "Your mission is to synthesize the user's personal RTK kanji keywords and their custom "
-            "kanji stories into an unforgettable, high-impact composite mnemonic for the target vocabulary word."
-        )
-        story_header = "### 🧠 RTK Synthesis Story"
-        story_desc = "[Entertaining, vivid composite narrative blending the constituent kanji keywords/stories into the meaning. Always include the actual kanji character alongside its keyword, e.g. 魔 (witch) and 邪 (wicked)]"
-
-    return style_mission, story_header, story_desc
+# The mnemonic prompt lives in mnemonic_prompt (shared with batch jobs); re-exported here.
+mnemonic_style_parts = mnemonic_prompt.mnemonic_style_parts
 
 
 _FOOTER_MARKERS = ("why this works", "why this sticks", "why it works")
@@ -1389,174 +1353,25 @@ Return valid JSON with keys:
         confusable_cards: Optional[List[Dict[str, Any]]] = None,
         card_type: str = "vocab",
     ) -> Dict[str, Any]:
+        """One card's mnemonic, from the same prompt batch jobs use (mnemonic_prompt).
+        `kanji_details` should include the learner's entries for the kanji's components too
+        (mnemonic_prompt.component_chars), so stories use their keywords for the parts."""
         style = (mnemonic_style or self.mnemonic_style).lower()
-        active_tone = tone or self.mnemonic_tone
-
-        if card_type == "grammar":
-            return await self._generate_grammar_mnemonic(
-                pattern=vocab_kanji,
-                meaning=vocab_def,
-                notes=notes,
-                custom_instructions=custom_instructions,
-                style=style,
-                tone=active_tone,
-                confusable_cards=confusable_cards,
-            )
-
-        style_mission, story_header, story_desc = mnemonic_style_parts(style)
-
-        contrast_instruction = (
-            f"   - **🔍 Contrast & Disambiguation Hook**: Explicitly contrast the Target word against each of the {len(confusable_cards)} conflicting cards selected from the deck (highlighting differing radicals, pronunciations, or nuances to permanently eliminate interference).\n"
-        ) if confusable_cards else ""
-
-        system_instruction = (
-            f"{style_mission}\n\n"
-            "CRITICAL RULES:\n"
-            "1. If a constituent kanji was not found in the user's RTK deck or deck lookup is disabled, do NOT say 'Unknown' or treat 'Unknown' as a concept. Instead, naturally decompose the kanji into its standard primitives/radicals on the fly (e.g. 女 woman + 喜 rejoice/drum for 嬉) and weave them directly into your synthesis.\n"
-            "2. **Explicit Kanji Character Anchoring**: When referencing constituent kanji keywords or radicals inside the TL;DR Hook and Synthesis Story, ALWAYS explicitly include the actual Japanese kanji character directly alongside its English keyword/concept (e.g. write '魔 (witch)' and '邪 (wicked)', '現 (present) + 金 (money)', or '牙 (tusk)'). Never refer to a keyword in isolation without its corresponding kanji character.\n"
-            "3. NO introductory chatter, greetings, or filler lines (do NOT say 'Here is your elite mnemonic synthesis...', 'Sure, here is...', etc.). Start directly with the TL;DR Hook.\n"
-            "4. NO meta-commentary or concluding fluff at the end (do NOT include 'Why this works for you', 'Why this sticks', 'Breakdown', etc.).\n"
-            "5. Structure the output strictly in this exact order:\n"
-            "   - **🎯 TL;DR Hook**: A punchy 1-sentence summary combining the kanji characters/meanings (e.g. 魔 witch + 邪 wicked), reading pun, and definition for rapid Anki flashcard review.\n"
-            f"   - **{story_header.replace('### ', '')}**: The core synthesis story according to the chosen style, explicitly tagging each kanji character.\n"
-            "   - **🔊 Phonetic Reading Link**: An English sound-alike pun/bridge explicitly connecting the kana reading to the situation.\n"
-            f"{contrast_instruction}"
-            f"Mnemonic Tone / Style Guidelines: {active_tone}\n"
-            f"User Persona Context: {self.persona}\n"
-            "Keep the output clean, direct, punchy, and distraction-free."
-        )
-
-        kanji_summary_lines = []
-        for k, info in (kanji_details or {}).items():
-            if not info or not info.get("found") or not info.get("keyword") or info.get("keyword") in ["Unknown", "Error", "None", "N/A"]:
-                kanji_summary_lines.append(
-                    f"- Kanji: 【{k}】 (Not in deck)\n"
-                    f"  Instruction: Decompose the radicals/components of 【{k}】 on the fly and craft a natural, memorable story connecting to the word's meaning."
-                )
-            else:
-                kw = info.get("keyword")
-                story = info.get("myStory") or info.get("koohiiStory1") or info.get("heisigStory") or "No custom story recorded."
-                kanji_summary_lines.append(f"- Kanji: 【{k}】 (Keyword: \"{kw}\")\n  User's Story/Mnemonic: {story}")
-
-        kanji_section = "\n".join(kanji_summary_lines) if kanji_summary_lines else "None (Kana-only word)"
-
-        confusable_section = ""
-        if confusable_cards:
-            conf_lines = []
-            for i, c in enumerate(confusable_cards, 1):
-                vk = c.get("vocabKanji", "")
-                vf = c.get("vocabFurigana", "")
-                vd = c.get("vocabDef", "")
-                deck = c.get("deckName", "").split("::")[-1]
-                reasons = ", ".join(c.get("collisionReasons", [])) or "Similar card in deck"
-                conf_lines.append(f"{i}. 【{vk}】 ({vf}) [{deck}] - '{vd}'\n   Interference: {reasons}")
-            confusable_section = "\nConfusable / Conflicting Cards Selected from User's Deck:\n" + "\n".join(conf_lines) + "\n"
-
-        prompt = f"""
-Target Vocabulary: {vocab_kanji}
-Reading/Furigana: {vocab_furigana}
-English Meaning: {vocab_def}
-
-Constituent Kanji & Stories:
-{kanji_section}
-{confusable_section}
-Existing Card Notes:
-{notes if notes else 'None'}
-
-Custom User Instruction / Context:
-{custom_instructions if custom_instructions else 'None'}
-
-Generate the mnemonic formatted strictly as follows (no intro sentence, no 'Why this works' section at the end):
-
-### 🎯 TL;DR Hook
-[1-sentence rapid-review punchline linking kanji characters & keywords (e.g. 魔 witch + 邪 wicked) + reading pun + definition]
-
-{story_header}
-{story_desc}
-
-### 🔊 Phonetic Reading Link
-[Clever English sound-alike pun connecting the reading to the scene]
-"""
-        if confusable_cards:
-            prompt += f"""
-### 🔍 Contrast & Disambiguation Hook
-[1-3 sentences explicitly contrasting the target word against all {len(confusable_cards)} selected confusable card(s) above, highlighting differing radicals, pronunciations, and nuance to permanently eliminate interference]
-"""
-
-        contents = [{"role": "user", "parts": [{"text": prompt}]}]
-        mnemonic_text = await self._call_gemini(contents, system_instruction=system_instruction, task="mnemonic")
-        
-        cleaned_text = clean_mnemonic_text(mnemonic_text)
-
-        return {
-            "vocab": vocab_kanji,
-            "mnemonic": cleaned_text,
-            "style": style
+        card = {
+            "vocabKanji": vocab_kanji,
+            "vocabFurigana": vocab_furigana,
+            "vocabDef": vocab_def,
+            "type": "grammar" if card_type == "grammar" else "vocab",
+            "kanji": kanji_details or {},
+            "notes": notes,
+            "hint": custom_instructions,
+            "confusables": confusable_cards or [],
         }
-
-    async def _generate_grammar_mnemonic(
-        self,
-        pattern: str,
-        meaning: str,
-        notes: str,
-        custom_instructions: str,
-        style: str,
-        tone: str,
-        confusable_cards: Optional[List[Dict[str, Any]]] = None,
-    ) -> Dict[str, Any]:
-        """Memory hook for a grammar point: meaning + formation, no kanji decomposition."""
-        contrast_rule = (
-            "   - **🔍 Contrast & Disambiguation Hook**: Explicitly contrast the target pattern against the confusable patterns/cards listed.\n"
-        ) if confusable_cards else ""
-        system_instruction = (
-            "You are an elite Japanese grammar coach preparing a learner for the JLPT. "
-            "Create an unforgettable memory hook for a GRAMMAR POINT (not a vocabulary word). "
-            "Focus on what the pattern means, how it attaches (formation), and the nuance that separates it from look-alike patterns. "
-            "Do NOT decompose kanji or radicals.\n"
-            "CRITICAL RULES:\n"
-            "1. NO introductory chatter or concluding fluff. Start directly with the TL;DR Hook.\n"
-            "2. Structure the output strictly in this order:\n"
-            "   - **🎯 TL;DR Hook**: One punchy sentence tying the pattern's sound/shape to its meaning.\n"
-            "   - **🎬 Scene**: A short vivid scene (2-4 sentences) that makes the meaning and nuance stick.\n"
-            "   - **🔧 Formation Cue**: A one-line trick for remembering how it attaches (e.g. 'た-form + ばかり = the paint is still wet').\n"
-            f"{contrast_rule}"
-            f"Mnemonic style: {style}. Tone guidelines: {tone}\n"
-            f"User Persona Context: {self.persona}\n"
-        )
-        confusable_section = ""
-        if confusable_cards:
-            lines = [f"- {c.get('vocabKanji', '')}: {c.get('vocabDef', '')}" for c in confusable_cards]
-            confusable_section = "Confusable patterns/cards:\n" + "\n".join(lines) + "\n"
-        prompt = f"""
-Target Grammar Point: {pattern}
-Meaning: {meaning}
-Existing Card Notes (formation / nuance):
-{notes if notes else 'None'}
-{confusable_section}
-Custom User Instruction / Context:
-{custom_instructions if custom_instructions else 'None'}
-
-Generate the mnemonic formatted strictly as follows:
-
-### 🎯 TL;DR Hook
-[1 sentence]
-
-### 🎬 Scene
-[2-4 sentences]
-
-### 🔧 Formation Cue
-[1 line]
-"""
-        if confusable_cards:
-            prompt += "\n### 🔍 Contrast & Disambiguation Hook\n[1-3 sentences]\n"
-        contents = [{"role": "user", "parts": [{"text": prompt}]}]
-        text = await self._call_gemini(contents, system_instruction=system_instruction, task="grammar_mnemonic")
-        lines = text.strip().split("\n")
-        while lines and lines[0].lower().startswith(("here is", "here's", "sure", "certainly")):
-            lines.pop(0)
-            if lines and not lines[0].strip():
-                lines.pop(0)
-        return {"vocab": pattern, "mnemonic": "\n".join(lines).strip(), "style": style}
+        system_instruction = mnemonic_prompt.single_card_instruction(style, tone or self.mnemonic_tone, self.persona)
+        contents = [{"role": "user", "parts": [{"text": mnemonic_prompt.single_card_prompt(card)}]}]
+        task = "grammar_mnemonic" if card["type"] == "grammar" else "mnemonic"
+        text = await self._call_gemini(contents, system_instruction=system_instruction, task=task)
+        return {"vocab": vocab_kanji, "mnemonic": clean_mnemonic_text(text), "style": style}
 
     async def generate_personalized_sentence(
         self,

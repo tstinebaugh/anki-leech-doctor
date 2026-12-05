@@ -303,7 +303,7 @@ def test_busy_and_quota_errors_map_to_retryable_http_statuses():
     assert res.status_code == 429 and "17:00" in res.json()["detail"]
 
 
-def test_busy_errors_are_logged_without_a_traceback(caplog):
+def test_busy_errors_are_logged_without_a_traceback(caplog, monkeypatch):
     """'All models busy' is expected and retried by the frontend; only real errors get a traceback."""
     import logging
     from fastapi.testclient import TestClient
@@ -311,6 +311,7 @@ def test_busy_errors_are_logged_without_a_traceback(caplog):
 
     client = TestClient(app_module.app)
     payload = {"vocabKanji": "避難", "vocabFurigana": "ひなん", "vocabDef": "evacuation", "kanjiDetails": {}, "confusableCards": []}
+    monkeypatch.setattr(app_module, "_kanji_stories", lambda chars: {})  # no Anki in tests
     with caplog.at_level(logging.WARNING, logger="app"):
         with patch.object(app_module.gemini, "generate_mnemonic", side_effect=GeminiBusyError("all busy", retry_after=7)):
             client.post("/api/generate-mnemonic", json=payload)
