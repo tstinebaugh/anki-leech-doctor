@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 import batch_prompts
 import mnemonic_prompt
-from batch_jobs import BatchRunner, BatchStore, apply_items, create_router
+from batch_jobs import BatchRunner, BatchStore, apply_items, create_router, describe_item
 from db import BatchItem, Database, GeminiCall, utcnow
 from gemini_client import GeminiClient, GeminiQuotaError
 
@@ -21,7 +21,8 @@ GOOD_SENTENCE = {
     "sent_eng": "I fell asleep in the middle of the test.",
     "rationale": "Relatable.",
 }
-MNEMONIC = "### 🎯 TL;DR Hook\n最 (utmost) + 中 (inside) = right in the middle, sigh-CHUU!\n\n### 🧠 RTK Synthesis Story\nA story."
+MNEMONIC = ("### 🎯 TL;DR Hook\n最 (utmost) + 中 (inside) = right in the middle, sigh-CHUU!\n\n"
+            "### 🧠 RTK Synthesis Story\nA story.\n\n### 🔊 Phonetic Reading Link\n'Sigh, chew' (さいちゅう).")
 
 
 def _card(card_id, needs=("mnemonic", "sentence"), word="最中"):
@@ -168,6 +169,31 @@ async def _step(runner, job_id):
 
 def _items(runner, job_id):
     return runner.store.items(job_id, None, 0, 100)
+
+
+@pytest.mark.anyio
+async def test_parts_missing_from_an_older_job_are_looked_up_before_asking(database):
+    gemini = FakeGemini()
+    looked_up = []
+
+    def lookup(chars):
+        looked_up.append(list(chars))
+        return {k: {"kanji": k, "found": True, "keyword": "kw-" + k} for k in chars}
+
+    runner = _runner(database, gemini, _anki([]), lookup=lookup)
+    job_id = _job(runner, mode="mnemonic")
+    note = {**_note(1, word="販売"), "needs": ["mnemonic"],
+            "kanjiDetails": {"販": {"found": True, "keyword": "marketing"}}}  # loaded before parts were looked up
+    runner.store.add_items(job_id, [note])
+    runner.store.update_job(job_id, status="running")
+
+    await _step(runner, job_id)
+    await _step(runner, job_id)  # a second request needs no second lookup
+
+    assert looked_up == [["儿", "冖", "反", "士", "売", "貝", "販"]]  # all again: saved by an older lookup
+    sent = gemini.calls[0][0][0]["kanji"]
+    assert sent["貝"]["keyword"] == "kw-貝" and sent["販"]["keyword"] == "kw-販"
+    assert json.loads(runner.store.item(_items(runner, job_id)[0].id).card)["kanjiDetails"]["士"]["keyword"] == "kw-士"
 
 
 @pytest.mark.anyio
@@ -323,6 +349,25 @@ def test_apply_with_edits_saves_what_was_written(database):
     anki.add_note_tags.assert_called_once_with(1, "ai::mnemonic")
 
 
+def test_a_replace_job_swaps_the_old_mnemonic_and_keeps_the_learners_notes(database):
+    store = BatchStore(database)
+    old = "<p>JLPT Tango N3 item 0279</p><hr><h3>🎯 TL;DR Hook</h3><p>贅 (swamp) + 沢 (swamp)</p>"
+    job_id = store.create_job("j", "q", "mnemonic", "review", 8, {"replaceMnemonic": True})
+    store.add_items(job_id, [{**_note(1, word="贅沢"), "notes": old}])
+    item = store.items(job_id, None, 0, 1)[0]
+    store.update_item(item.id, status="ready", mnemonic=MNEMONIC)
+    anki = _anki([])
+    anki.read_note_roles.return_value = {"notes": old}
+
+    assert describe_item(store.item(item.id), replace=True)["replacesMnemonic"].startswith("<hr><h3>🎯 TL;DR Hook")
+    applied, errors = apply_items(store, anki, [item.id])
+
+    assert applied == [item.id] and errors == []
+    written = anki.update_note_by_role.call_args.args[1]["notes"]
+    assert written.startswith("<p>JLPT Tango N3 item 0279</p>") and "swamp" not in written
+    assert written.endswith(MNEMONIC.strip())
+
+
 # ---- API -----------------------------------------------------------------------------------
 
 @pytest.fixture
@@ -370,7 +415,11 @@ def test_api_create_list_review_and_act(api):
 
 
 def test_api_rejects_bad_jobs(api):
-    client, _, _ = api
+    client, runner, _ = api
+    replace = client.post("/api/batch/jobs", json={"query": "x", "mode": "mnemonic", "replaceMnemonic": True}).json()["id"]
+    assert json.loads(runner.store.job(replace).settings)["replaceMnemonic"] is True
+    sentences = client.post("/api/batch/jobs", json={"query": "x", "mode": "sentence", "replaceMnemonic": True}).json()["id"]
+    assert json.loads(runner.store.job(sentences).settings)["replaceMnemonic"] is False
     assert client.post("/api/batch/jobs", json={"query": " "}).status_code == 400
     assert client.post("/api/batch/jobs", json={"query": "x", "mode": "poems"}).status_code == 400
     assert client.post("/api/batch/jobs", json={"query": "x", "applyMode": "yolo"}).status_code == 400

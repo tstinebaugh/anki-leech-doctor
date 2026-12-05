@@ -19,7 +19,7 @@ MIN_MNEMONIC_CHARS = 40
 # Output tokens per part per card (a full playful mnemonic with emoji headings runs 250-400),
 # plus headroom for thinking, which counts towards the same limit.
 TOKENS_PER_PART = {"mnemonic": 1200, "sentence": 350}
-THINKING_HEADROOM = 4096
+THINKING_HEADROOM = 8192  # mnemonics are asked for with high thinking (gemini_client.THINK_HARDER_TASKS)
 MAX_OUTPUT_TOKENS = 32768
 
 
@@ -135,9 +135,11 @@ def _salvage_objects(text: str) -> List[Dict[str, Any]]:
     return objects
 
 
-def check_results(cards: List[Dict[str, Any]], raw: str) -> Dict[int, Dict[str, Any]]:
+def check_results(cards: List[Dict[str, Any]], raw: str, style: str = "playful") -> Dict[int, Dict[str, Any]]:
     """{card id: {"mnemonic": str|None, "sentence": dict|None, "errors": [...]}} for every card
-    asked about. A part is set only when it passed the same checks as the single-card buttons."""
+    asked about. A part is set only when it passed the same checks as the single-card buttons.
+    A mnemonic that fails mnemonic_prompt.check_mnemonic is still kept on a card's last try
+    (`final`), so there is something to review."""
     by_id: Dict[int, Dict[str, Any]] = {}
     for obj in parse_reply(raw):
         try:
@@ -154,9 +156,13 @@ def check_results(cards: List[Dict[str, Any]], raw: str) -> Dict[int, Dict[str, 
             result["errors"].append("The reply had no entry for this card.")
             continue
         if "mnemonic" in card["needs"]:
-            text = clean_mnemonic_text(str(obj.get("mnemonic") or ""))
+            payload = mnemonic_prompt.card_payload(card)
+            text = mnemonic_prompt.tidy_mnemonic(clean_mnemonic_text(str(obj.get("mnemonic") or "")), payload)
+            problems = mnemonic_prompt.check_mnemonic(text, payload, style)
             if len(text) < MIN_MNEMONIC_CHARS:
                 result["errors"].append("The mnemonic was missing or too short.")
+            elif problems and not card.get("final"):
+                result["errors"] += [f"Mnemonic: {p}" for p in problems]
             else:
                 result["mnemonic"] = text
         if "sentence" in card["needs"]:

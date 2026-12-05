@@ -34,6 +34,9 @@ PART_TAGS = {"mnemonic": "ai::mnemonic", "sentence": "ai::sentence"}
 DEFAULT_CHUNK_SIZE = 8
 MAX_CHUNK_SIZE = 20
 MAX_ATTEMPTS = 3            # requests a note may take part in before it is marked failed
+# Bumped when kanji lookups change (parts split differently, wrong cards rejected): cards a
+# job saved with an older lookup are looked up again before their next request.
+KANJI_LOOKUP_VERSION = 2
 MAX_NOTES_PER_JOB = 5000
 DEFAULT_DAILY_BUDGET = DEFAULT_CONFIG["batchDailyBudget"]
 PAUSE_BETWEEN_REQUESTS = 4.0  # seconds; the free tier also limits requests per minute
@@ -223,8 +226,14 @@ def item_needs(item: BatchItem, mode: str) -> List[str]:
     return [p for p in wanted if not have[p]]
 
 
-def describe_item(item: BatchItem) -> Dict[str, Any]:
+def replaces_mnemonic(job: Optional[BatchJob]) -> bool:
+    """Whether the job's mnemonics replace the ones already in the notes (instead of adding below)."""
+    return bool(job and json.loads(job.settings or "{}").get("replaceMnemonic"))
+
+
+def describe_item(item: BatchItem, replace: bool = False) -> Dict[str, Any]:
     card = json.loads(item.card or "{}")
+    old_mnemonic = mnemonic_prompt.split_saved_mnemonics(card.get("notes", ""))[1] if replace else ""
     return {
         "id": item.id,
         "noteId": item.note_id,
@@ -239,6 +248,7 @@ def describe_item(item: BatchItem) -> Dict[str, Any]:
         "oldSentence": {"sentKanji": card.get("sentKanji", ""), "sentFurigana": card.get("sentFurigana", ""),
                         "sentEng": card.get("sentEng", "")},
         "mnemonic": item.mnemonic,
+        "replacesMnemonic": old_mnemonic if item.mnemonic else "",
         "sentence": json.loads(item.sentence) if item.sentence else None,
         "error": item.error,
         "attempts": item.attempts,
@@ -341,9 +351,10 @@ class BatchRunner:
             return
 
         settings = json.loads(job.settings or "{}")
+        stored = await self._with_part_keywords(items, job.mode)
         cards, sent = [], []
         for it in items:
-            card = json.loads(it.card or "{}")
+            card = stored[it.id]
             needs = item_needs(it, job.mode)
             if not needs:  # everything already there: nothing to ask for
                 store.update_item(it.id, status="ready", error=None, generated_at=utcnow())
@@ -352,6 +363,7 @@ class BatchRunner:
             cards.append({
                 **card, "id": it.id, "needs": needs, "type": "grammar" if card.get("isGrammar") else "vocab",
                 "kanji": card.get("kanjiDetails") or {}, "fix": it.error if it.attempts else None,
+                "final": it.attempts + 1 >= MAX_ATTEMPTS,
             })
         if not cards:
             await self._auto_apply(job, [it.id for it in items])
@@ -384,6 +396,38 @@ class BatchRunner:
         self._failures.pop(job.id, None)
         store.update_job(job.id, last_error=None, resume_at=utcnow() + timedelta(seconds=PAUSE_BETWEEN_REQUESTS))
         await self._save_results(job, sent, results)
+
+    async def _with_part_keywords(self, items: List[BatchItem], mode: str) -> Dict[int, Dict[str, Any]]:
+        """Each item's card, with the learner's entries for every kanji part its mnemonic
+        uses. Cards looked up by an older version of the lookup (before parts were looked
+        up, split further, or checked to be the right card) are looked up again, once."""
+        cards = {it.id: json.loads(it.card or "{}") for it in items}
+        wanted: Dict[int, List[str]] = {}
+        for it in items:
+            card = cards[it.id]
+            if "mnemonic" not in item_needs(it, mode) or card.get("isGrammar"):
+                continue
+            chars = list(dict.fromkeys(card.get("kanjiChars", []) + mnemonic_prompt.component_chars(card.get("vocabKanji", ""))))
+            if card.get("kanjiLookup") != KANJI_LOOKUP_VERSION:
+                wanted[it.id] = chars
+            else:
+                missing = [k for k in chars if k not in (card.get("kanjiDetails") or {})]
+                if missing:
+                    wanted[it.id] = missing
+        if not wanted or not self.kanji_lookup:
+            return cards
+        try:
+            details = await asyncio.to_thread(self.kanji_lookup, sorted({k for ks in wanted.values() for k in ks}))
+        except Exception as e:
+            logger.warning(f"Kanji part lookup failed; writing without those keywords: {e}")
+            return cards
+        for item_id, missing in wanted.items():
+            card = cards[item_id]
+            card["kanjiDetails"] = {**(card.get("kanjiDetails") or {}),
+                                    **{k: details.get(k) or {"kanji": k, "found": False} for k in missing}}
+            card["kanjiLookup"] = KANJI_LOOKUP_VERSION
+            self.store.update_item(item_id, card=json.dumps(card, ensure_ascii=False))
+        return cards
 
     def _count_request(self, job_id: int) -> None:
         current = self.store.job(job_id)
@@ -483,6 +527,8 @@ class BatchRunner:
                 details = {}
             for n in items:
                 n["kanjiDetails"] = {k: details[k] for k in chars.get(n["noteId"], []) if details.get(k)}
+                if details:
+                    n["kanjiLookup"] = KANJI_LOOKUP_VERSION
 
         store.add_items(job.id, items)
         skipped = len(notes) - len(items)
@@ -500,13 +546,17 @@ class BatchRunner:
 
 def apply_items(store: BatchStore, anki, item_ids: List[int], edits: Optional[Dict[str, Any]] = None) -> tuple:
     """Writes items' results to Anki: the mnemonic is appended to the notes (like the Save
-    button does), the sentence replaces the old one and clears its audio. Returns
-    (applied ids, error messages); an item that fails stays as it was."""
+    button does), or replaces the mnemonics already there when the job says so (the
+    learner's own notes before them stay); the sentence replaces the old one and clears
+    its audio. Returns (applied ids, error messages); an item that fails stays as it was."""
     applied, errors = [], []
+    replace_by_job: Dict[int, bool] = {}
     for item_id in item_ids:
         item = store.item(item_id)
         if item is None or item.status not in ("ready", "pending", "failed"):
             continue
+        if item.job_id not in replace_by_job:
+            replace_by_job[item.job_id] = replaces_mnemonic(store.job(item.job_id))
         mnemonic = item.mnemonic
         sentence = json.loads(item.sentence) if item.sentence else None
         if edits:
@@ -517,6 +567,8 @@ def apply_items(store: BatchStore, anki, item_ids: List[int], edits: Optional[Di
         try:
             if mnemonic and mnemonic.strip():
                 current = anki.read_note_roles(item.note_id).get("notes", "")
+                if replace_by_job[item.job_id]:
+                    current = mnemonic_prompt.split_saved_mnemonics(current)[0]
                 values["notes"] = (current + "\n\n---\n\n" if current.strip() else "") + mnemonic.strip()
                 parts.append("mnemonic")
             if sentence and sentence.get("sentKanji"):
@@ -557,7 +609,7 @@ def describe_job(job: BatchJob, counts: Dict[str, int]) -> Dict[str, Any]:
         "finishedAt": _iso(job.finished_at),
         "counts": counts,
         "total": total,
-        "settings": {k: settings.get(k) for k in ("jlptLevel", "mnemonicStyle", "personas", "skipDone")},
+        "settings": {k: settings.get(k) for k in ("jlptLevel", "mnemonicStyle", "personas", "skipDone", "replaceMnemonic")},
     }
 
 
@@ -570,6 +622,7 @@ class CreateJobRequest(BaseModel):
     applyMode: str = "review"
     chunkSize: int = DEFAULT_CHUNK_SIZE
     skipDone: bool = True
+    replaceMnemonic: bool = False  # replace the mnemonics already in the notes instead of adding below
     personas: Optional[List[str]] = None
     jlptLevel: Optional[str] = None
     mnemonicStyle: Optional[str] = None
@@ -642,6 +695,7 @@ def create_router(runner: BatchRunner) -> APIRouter:
             "mnemonicStyle": req.mnemonicStyle or g.mnemonic_style,
             "mnemonicTone": g.mnemonic_tone,
             "skipDone": req.skipDone,
+            "replaceMnemonic": req.replaceMnemonic and "mnemonic" in MODES[req.mode],
         }
         name = (req.name or "").strip() or req.query.strip()[:80]
         job_id = runner.store.create_job(
@@ -685,11 +739,12 @@ def create_router(runner: BatchRunner) -> APIRouter:
 
     @router.get("/jobs/{job_id}/items")
     def job_items(job_id: int, status: Optional[str] = None, offset: int = 0, limit: int = 50):
-        require_job(job_id)
+        job = require_job(job_id)
         if status and status not in ITEM_STATUSES:
             raise HTTPException(status_code=400, detail="Unknown status.")
         items = runner.store.items(job_id, status, max(0, offset), max(1, min(200, limit)))
-        return {"items": [describe_item(i) for i in items]}
+        replace = replaces_mnemonic(job)
+        return {"items": [describe_item(i, replace) for i in items]}
 
     @router.post("/jobs/{job_id}/apply-ready")
     async def apply_ready(job_id: int):
@@ -723,7 +778,8 @@ def create_router(runner: BatchRunner) -> APIRouter:
             raise HTTPException(status_code=502, detail=errors[0])
         if not applied:
             raise HTTPException(status_code=409, detail="This card was already written or skipped.")
-        return {"success": True, "item": describe_item(runner.store.item(item_id))}
+        done = runner.store.item(item_id)
+        return {"success": True, "item": describe_item(done, replaces_mnemonic(runner.store.job(done.job_id)))}
 
     @router.post("/items/{item_id}/skip")
     def skip_item(item_id: int):
