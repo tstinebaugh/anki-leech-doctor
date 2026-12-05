@@ -34,6 +34,9 @@ PART_TAGS = {"mnemonic": "ai::mnemonic", "sentence": "ai::sentence"}
 DEFAULT_CHUNK_SIZE = 8
 MAX_CHUNK_SIZE = 20
 MAX_ATTEMPTS = 3            # requests a note may take part in before it is marked failed
+# Bumped when kanji lookups change (parts split differently, wrong cards rejected): cards a
+# job saved with an older lookup are looked up again before their next request.
+KANJI_LOOKUP_VERSION = 2
 MAX_NOTES_PER_JOB = 5000
 DEFAULT_DAILY_BUDGET = DEFAULT_CONFIG["batchDailyBudget"]
 PAUSE_BETWEEN_REQUESTS = 4.0  # seconds; the free tier also limits requests per minute
@@ -341,9 +344,10 @@ class BatchRunner:
             return
 
         settings = json.loads(job.settings or "{}")
+        stored = await self._with_part_keywords(items, job.mode)
         cards, sent = [], []
         for it in items:
-            card = json.loads(it.card or "{}")
+            card = stored[it.id]
             needs = item_needs(it, job.mode)
             if not needs:  # everything already there: nothing to ask for
                 store.update_item(it.id, status="ready", error=None, generated_at=utcnow())
@@ -352,6 +356,7 @@ class BatchRunner:
             cards.append({
                 **card, "id": it.id, "needs": needs, "type": "grammar" if card.get("isGrammar") else "vocab",
                 "kanji": card.get("kanjiDetails") or {}, "fix": it.error if it.attempts else None,
+                "final": it.attempts + 1 >= MAX_ATTEMPTS,
             })
         if not cards:
             await self._auto_apply(job, [it.id for it in items])
@@ -384,6 +389,38 @@ class BatchRunner:
         self._failures.pop(job.id, None)
         store.update_job(job.id, last_error=None, resume_at=utcnow() + timedelta(seconds=PAUSE_BETWEEN_REQUESTS))
         await self._save_results(job, sent, results)
+
+    async def _with_part_keywords(self, items: List[BatchItem], mode: str) -> Dict[int, Dict[str, Any]]:
+        """Each item's card, with the learner's entries for every kanji part its mnemonic
+        uses. Cards looked up by an older version of the lookup (before parts were looked
+        up, split further, or checked to be the right card) are looked up again, once."""
+        cards = {it.id: json.loads(it.card or "{}") for it in items}
+        wanted: Dict[int, List[str]] = {}
+        for it in items:
+            card = cards[it.id]
+            if "mnemonic" not in item_needs(it, mode) or card.get("isGrammar"):
+                continue
+            chars = list(dict.fromkeys(card.get("kanjiChars", []) + mnemonic_prompt.component_chars(card.get("vocabKanji", ""))))
+            if card.get("kanjiLookup") != KANJI_LOOKUP_VERSION:
+                wanted[it.id] = chars
+            else:
+                missing = [k for k in chars if k not in (card.get("kanjiDetails") or {})]
+                if missing:
+                    wanted[it.id] = missing
+        if not wanted or not self.kanji_lookup:
+            return cards
+        try:
+            details = await asyncio.to_thread(self.kanji_lookup, sorted({k for ks in wanted.values() for k in ks}))
+        except Exception as e:
+            logger.warning(f"Kanji part lookup failed; writing without those keywords: {e}")
+            return cards
+        for item_id, missing in wanted.items():
+            card = cards[item_id]
+            card["kanjiDetails"] = {**(card.get("kanjiDetails") or {}),
+                                    **{k: details.get(k) or {"kanji": k, "found": False} for k in missing}}
+            card["kanjiLookup"] = KANJI_LOOKUP_VERSION
+            self.store.update_item(item_id, card=json.dumps(card, ensure_ascii=False))
+        return cards
 
     def _count_request(self, job_id: int) -> None:
         current = self.store.job(job_id)
@@ -483,6 +520,8 @@ class BatchRunner:
                 details = {}
             for n in items:
                 n["kanjiDetails"] = {k: details[k] for k in chars.get(n["noteId"], []) if details.get(k)}
+                if details:
+                    n["kanjiLookup"] = KANJI_LOOKUP_VERSION
 
         store.add_items(job.id, items)
         skipped = len(notes) - len(items)

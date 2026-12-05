@@ -69,7 +69,34 @@ Also the card's notes, an optional hint, and look-alike cards (card screen only)
 
 Sections: the TL;DR hook, the story, the phonetic link, and a contrast section when there
 are look-alikes. Grammar cards use a hook, a scene and a formation cue. Each section has a
-length target; minimalist style is short on purpose.
+length target; minimalist style is short on purpose. In a word of two or more kanji the
+hook joins the kanji's keywords and leaves their parts to the story; a hook that listed every
+part of every kanji read as a garbled list. The sound-alike must be English words in every
+syllable ("Hon, bye!" for はんばい, not "han-bye"), followed by the reading in kana.
+
+**Parts the learner can name.** Some IDS components are rare characters nobody has a keyword
+for: 売 is 𡉅 + 儿 in the data. A rare part is replaced by the common kanji it is a variant
+of (⺝ → 月, 𧾷 → 足), split into its own parts (𡉅 → 士 + 冖, 咅 → 立 + 口), or kept
+whole when splitting gives no nameable parts either (龶).
+
+**The right kanji card.** The kanji-deck lookup falls back to a plain search, which also
+finds cards that only mention the character: 宀 and 儿 both came back as 窓 "window". A
+card counts only when its kanji field is the character; otherwise the part gets its RTK
+primitive name (宀 house). Batch jobs saved with the older lookup are looked up again
+before their next request (`KANJI_LOOKUP_VERSION`).
+
+**Checked after the reply.** `check_mnemonic` flags a missing or empty section and any kanji
+the card didn't give (an invented part such as 比 in 揃, or a Chinese simplified form). Parts
+deeper inside the given kanji, and the full forms of radicals (竹 for ⺮), are allowed. A
+flagged batch mnemonic goes back in the queue with the problem as its `fix`, and is kept on
+its last try so there is something to review. The card screen asks once more and keeps the
+second answer. A contrast section written for a card with no look-alikes is dropped in code.
+Of the 181 batch mnemonics made before the check, 13 had no story and about 9 used
+invented parts.
+
+**Thinking.** Mnemonic and batch requests ask for high thinking. At medium, Flash-Lite
+skipped thinking on 63 of 81 batch replies, and those replies came back with romaji
+sound-alikes and mislabelled parts. With high, every trial reply thought first.
 
 ## Consequences
 
@@ -84,3 +111,7 @@ length target; minimalist style is short on purpose.
 - An example in the rules gets copied when the card is the example word itself, so the
   rules use 休む, a word most learners met early, as their only example.
 - Look-alike contrast still comes only from the card screen, where the RAG index runs.
+- The checks cost requests only when they fail: a batch retry rides along with the next
+  chunk's cards; on the card screen it is one more request.
+- High thinking makes mnemonic requests slower (about 10-20 s for a batch of 8) and uses
+  more tokens, which the free tier doesn't count.

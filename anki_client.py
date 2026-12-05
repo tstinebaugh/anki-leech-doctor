@@ -132,6 +132,22 @@ def _plain(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(text or ""))).strip()
 
 
+def _card_for_kanji(cards: List[Dict[str, Any]], kanji: str) -> Optional[Dict[str, Any]]:
+    """The card that is about `kanji`. A plain search for 宀 also finds 窓, whose fields
+    mention it, so a card whose kanji field is another character doesn't count. Decks
+    without a kanji field can't be checked: their first card is used."""
+    has_field = False
+    for card in cards:
+        fields = card.get("fields") or {}
+        name = next((n for n in fields if n.lower() == "kanji"), None)
+        if name is None:
+            continue
+        has_field = True
+        if re.sub(r"<[^>]+>", "", fields[name].get("value") or "").strip() == kanji:
+            return card
+    return None if has_field or not cards else cards[0]
+
+
 def _empty_kanji(k: str) -> Dict[str, Any]:
     return {
         "kanji": k, "found": False, "keyword": None, "myStory": None,
@@ -474,11 +490,10 @@ class AnkiClient:
                 if not found_cards:
                     found_cards = self.invoke("findCards", query=f'deck:*Kanji* "kanji:{k}"')
 
-                if not found_cards:
+                card_info = _card_for_kanji(self.invoke("cardsInfo", cards=found_cards[:20]), k) if found_cards else None
+                if card_info is None:
                     kanji_data[k] = _empty_kanji(k)
                     continue
-
-                card_info = self.invoke("cardsInfo", cards=[found_cards[0]])[0]
                 f = {name: val["value"] for name, val in card_info["fields"].items()}
                 entry = {
                     "kanji": k,

@@ -14,8 +14,56 @@ def test_components_come_from_the_ids_data_not_the_model():
     assert mnemonic_prompt.component_parts("日") == []  # a primitive itself
     # The same shape means different things on each side
     assert mnemonic_prompt.component_parts("陽")[0] == ("阝", "pinnacle")
-    assert mnemonic_prompt.component_parts("部")[1] == ("阝", "city walls")
+    assert mnemonic_prompt.component_parts("部")[-1] == ("阝", "city walls")
     assert mnemonic_prompt.component_chars("揃う") == ["扌", "前"]
+
+
+def test_rare_parts_become_parts_the_learner_can_name():
+    # 売 is ⿱𡉅儿 in the data; 𡉅 is no kanji anyone has a keyword for
+    assert mnemonic_prompt.component_parts("売") == [("士", None), ("冖", "crown"), ("儿", "human legs")]
+    assert mnemonic_prompt.component_parts("路")[0] == ("足", None)  # 𧾷 is 足 drawn on the left
+    assert mnemonic_prompt.component_parts("部")[:2] == [("立", None), ("口", None)]  # 咅 split
+    # Kept whole when splitting wouldn't give nameable parts either
+    assert mnemonic_prompt.component_parts("青")[0] == ("龶", None)
+
+
+GOOD = ("### 🎯 TL;DR Hook\n扌 (fingers) line up 前 (in front).\n\n### 🧠 RTK Synthesis Story\nA story about 前 and 丷."
+        "\n\n### 🔊 Phonetic Reading Link\n'So, row!' (そろう).")
+
+
+def test_check_passes_a_complete_mnemonic_on_the_real_parts():
+    payload = mnemonic_prompt.card_payload({"vocabKanji": "揃う", "vocabDef": "be complete", "kanji": {}})
+    # 丷 is inside 前: going deeper than the listed parts is fine
+    assert mnemonic_prompt.check_mnemonic(GOOD, payload, "playful") == []
+
+
+def test_check_flags_invented_parts_and_missing_sections():
+    payload = mnemonic_prompt.card_payload({"vocabKanji": "揃う", "vocabDef": "be complete", "kanji": {}})
+    problems = mnemonic_prompt.check_mnemonic(GOOD.replace("前 (in front)", "比 (compare)"), payload, "playful")
+    assert problems == ["It used kanji the card didn't give (比). Use only the listed kanji and components, "
+                        "each next to its own keyword."]
+    no_story = GOOD.replace("A story about 前 and 丷.", "")
+    assert mnemonic_prompt.check_mnemonic(no_story, payload, "playful") == [
+        "Missing or empty section(s): RTK Synthesis Story."]
+    assert "Formation Cue" in mnemonic_prompt.check_mnemonic(GOOD, {"word": "〜ばかり", "type": "grammar"}, "playful")[0]
+
+
+def test_a_contrast_section_without_look_alikes_is_dropped():
+    contrast = GOOD + "\n\n### 🔍 Contrast & Disambiguation Hook\n扌 is about fingers, 前 is about the front."
+    assert mnemonic_prompt.tidy_mnemonic(contrast, {"word": "揃う"}) == GOOD
+    with_look_alikes = {"word": "揃う", "confusables": [{"word": "整う"}]}
+    assert mnemonic_prompt.tidy_mnemonic(contrast, with_look_alikes) == contrast
+
+
+def test_batch_asks_again_for_a_mnemonic_that_fails_the_check_and_keeps_the_last_try():
+    bad = GOOD.replace("前 (in front)", "比 (compare)")
+    card = {"id": 1, "needs": ["mnemonic"], "vocabKanji": "揃う", "vocabDef": "be complete"}
+    reply = json.dumps([{"id": 1, "mnemonic": bad}], ensure_ascii=False)
+
+    first = batch_prompts.check_results([card], reply)[1]
+    assert first["mnemonic"] is None and first["errors"][0].startswith("Mnemonic: It used kanji")
+    last = batch_prompts.check_results([{**card, "final": True}], reply)[1]
+    assert last["mnemonic"] == bad and last["errors"] == []
 
 
 def test_card_payload_prefers_the_learners_keywords():
@@ -83,6 +131,21 @@ async def test_generate_mnemonic_sends_the_shared_prompt():
     assert result["mnemonic"].startswith("### 🎯 TL;DR Hook")
 
 
+@pytest.mark.anyio
+async def test_card_screen_asks_once_more_when_the_check_fails():
+    client = GeminiClient()
+    client.config["apiKey"] = "fake-api-key"
+    replies = [GOOD.replace("前 (in front)", "比 (compare)"), GOOD]
+    resp = MagicMock(status_code=200)
+    resp.json.side_effect = lambda: {"candidates": [{"content": {"parts": [{"text": replies.pop(0)}]}}]}
+    with patch("httpx.AsyncClient.post", return_value=resp) as post:
+        result = await client.generate_mnemonic("揃う", "そろう", "be complete", {}, mnemonic_style="playful")
+    assert post.call_count == 2
+    retry = post.call_args.kwargs["json"]["contents"]
+    assert retry[-1]["role"] == "user" and "比" in retry[-1]["parts"][0]["text"]
+    assert result["mnemonic"] == GOOD
+
+
 def test_endpoint_looks_up_keywords_for_the_components(monkeypatch):
     from fastapi.testclient import TestClient
     import app as app_module
@@ -103,3 +166,24 @@ def test_endpoint_looks_up_keywords_for_the_components(monkeypatch):
     assert looked_up == ["扌", "前"]
     sent = gen.call_args.kwargs["kanji_details"]
     assert sent["前"]["keyword"] == "in front" and sent["揃"]["keyword"] == "be in order"
+
+
+def test_kanji_lookup_ignores_cards_about_another_kanji():
+    from anki_client import AnkiClient
+
+    def card(kanji, keyword):
+        return {"fields": {"kanji": {"value": kanji}, "keyword": {"value": keyword}}}
+
+    def invoke(action, **params):
+        if action == "findCards":
+            # No card for 宀 itself; a plain search finds 窓, which mentions it
+            return [] if '"kanji:' in params["query"] else [7]
+        return [card("窓", "window")]
+
+    anki = AnkiClient()
+    with patch.object(anki, "invoke", side_effect=invoke):
+        details = anki.get_kanji_details(["宀"], deck_name="Kanji")
+    assert details["宀"]["found"] is False
+    # So the part keeps its primitive name instead of "window"
+    entry = mnemonic_prompt.card_payload({"vocabKanji": "字", "kanji": details})["kanji"][0]
+    assert entry["components"][0] == {"part": "宀", "meaning": "house"}

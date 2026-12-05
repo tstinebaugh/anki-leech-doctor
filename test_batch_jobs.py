@@ -21,7 +21,8 @@ GOOD_SENTENCE = {
     "sent_eng": "I fell asleep in the middle of the test.",
     "rationale": "Relatable.",
 }
-MNEMONIC = "### 🎯 TL;DR Hook\n最 (utmost) + 中 (inside) = right in the middle, sigh-CHUU!\n\n### 🧠 RTK Synthesis Story\nA story."
+MNEMONIC = ("### 🎯 TL;DR Hook\n最 (utmost) + 中 (inside) = right in the middle, sigh-CHUU!\n\n"
+            "### 🧠 RTK Synthesis Story\nA story.\n\n### 🔊 Phonetic Reading Link\n'Sigh, chew' (さいちゅう).")
 
 
 def _card(card_id, needs=("mnemonic", "sentence"), word="最中"):
@@ -168,6 +169,31 @@ async def _step(runner, job_id):
 
 def _items(runner, job_id):
     return runner.store.items(job_id, None, 0, 100)
+
+
+@pytest.mark.anyio
+async def test_parts_missing_from_an_older_job_are_looked_up_before_asking(database):
+    gemini = FakeGemini()
+    looked_up = []
+
+    def lookup(chars):
+        looked_up.append(list(chars))
+        return {k: {"kanji": k, "found": True, "keyword": "kw-" + k} for k in chars}
+
+    runner = _runner(database, gemini, _anki([]), lookup=lookup)
+    job_id = _job(runner, mode="mnemonic")
+    note = {**_note(1, word="販売"), "needs": ["mnemonic"],
+            "kanjiDetails": {"販": {"found": True, "keyword": "marketing"}}}  # loaded before parts were looked up
+    runner.store.add_items(job_id, [note])
+    runner.store.update_job(job_id, status="running")
+
+    await _step(runner, job_id)
+    await _step(runner, job_id)  # a second request needs no second lookup
+
+    assert looked_up == [["儿", "冖", "反", "士", "売", "貝", "販"]]  # all again: saved by an older lookup
+    sent = gemini.calls[0][0][0]["kanji"]
+    assert sent["貝"]["keyword"] == "kw-貝" and sent["販"]["keyword"] == "kw-販"
+    assert json.loads(runner.store.item(_items(runner, job_id)[0].id).card)["kanjiDetails"]["士"]["keyword"] == "kw-士"
 
 
 @pytest.mark.anyio

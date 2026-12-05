@@ -251,6 +251,12 @@ def describe_until(timestamp: float) -> str:
 model_health = ModelHealth(get_database)
 
 
+# Mnemonics need planning (the real parts, a sound-alike made of English words, one scene).
+# At "medium", Flash-Lite skipped thinking on most batch replies and those came back worse:
+# romaji sound-alikes, mislabelled parts. The free tier counts requests, not tokens.
+THINK_HARDER_TASKS = {"mnemonic", "grammar_mnemonic", "batch"}
+
+
 def thinking_config_for(model: str, level: str) -> Optional[Dict[str, Any]]:
     """Gemini 3+ takes a thinkingLevel cap; 2.5 takes a token budget (0 turns it off on Flash)."""
     name = model.lower()
@@ -915,6 +921,8 @@ class GeminiClient:
         candidates_in_order = self.candidate_models()
         models_to_try, blocked = model_health.order(candidates_in_order, demote=_models_at_daily_limit(candidates_in_order))
         level = self.config.get("thinkingLevel") or DEFAULT_CONFIG["thinkingLevel"]
+        if task in THINK_HARDER_TASKS:
+            level = "high"
         deadline = time.monotonic() + budget
 
         errors_by_model: Dict[str, str] = {
@@ -1370,8 +1378,19 @@ Return valid JSON with keys:
         system_instruction = mnemonic_prompt.single_card_instruction(style, tone or self.mnemonic_tone, self.persona)
         contents = [{"role": "user", "parts": [{"text": mnemonic_prompt.single_card_prompt(card)}]}]
         task = "grammar_mnemonic" if card["type"] == "grammar" else "mnemonic"
+        payload = mnemonic_prompt.card_payload(card)
         text = await self._call_gemini(contents, system_instruction=system_instruction, task=task)
-        return {"vocab": vocab_kanji, "mnemonic": clean_mnemonic_text(text), "style": style}
+        text = mnemonic_prompt.tidy_mnemonic(clean_mnemonic_text(text), payload)
+        problems = mnemonic_prompt.check_mnemonic(text, payload, style)
+        if problems:
+            # One more try with what was wrong; the second answer is kept either way
+            logger.info(f"Mnemonic for {vocab_kanji} failed its checks, asking again: {problems}")
+            contents += [{"role": "model", "parts": [{"text": text}]},
+                         {"role": "user", "parts": [{"text": "Fix this and reply with the whole mnemonic again: "
+                                                             + " ".join(problems)}]}]
+            text = await self._call_gemini(contents, system_instruction=system_instruction, task=task)
+            text = mnemonic_prompt.tidy_mnemonic(clean_mnemonic_text(text), payload)
+        return {"vocab": vocab_kanji, "mnemonic": text, "style": style}
 
     async def generate_personalized_sentence(
         self,
@@ -1581,7 +1600,7 @@ Return valid JSON with keys: theme_used, sent_kanji, sent_furigana, sent_eng, ra
             attempt_timeout=BATCH_ATTEMPT_TIMEOUT,
             time_budget=BATCH_TIME_BUDGET,
         )
-        return batch_prompts.check_results(cards, raw)
+        return batch_prompts.check_results(cards, raw, style=mnemonic_style or self.mnemonic_style)
 
     async def chat_tutor(
         self,
