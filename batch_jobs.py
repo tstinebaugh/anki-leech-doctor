@@ -213,9 +213,18 @@ class BatchStore:
             ).scalar() or 0
 
 
-def needed_parts(mode: str, tags: List[str], skip_done: bool) -> List[str]:
+def needed_parts(mode: str, tags: List[str], skip_done: bool, notes: str = "", replace: bool = False) -> List[str]:
+    """The parts a note still needs. With skip_done, a part is done when the note has its tag,
+    and a mnemonic also when one is already saved in the notes (saved from the card screen or
+    by older versions, which tagged ai-mnemonic-reviewed instead): a job would add a second.
+    A job that replaces mnemonics still redoes those."""
     lower = {t.lower() for t in tags}
-    return [p for p in MODES[mode] if not (skip_done and PART_TAGS[p] in lower)]
+    saved = not replace and bool(mnemonic_prompt.split_saved_mnemonics(notes or "")[1].strip())
+
+    def done(part: str) -> bool:
+        return PART_TAGS[part] in lower or (part == "mnemonic" and saved)
+
+    return [p for p in MODES[mode] if not (skip_done and done(p))]
 
 
 def item_needs(item: BatchItem, mode: str) -> List[str]:
@@ -508,7 +517,8 @@ class BatchRunner:
         for n in notes:
             if n["noteId"] in busy:
                 continue
-            needs = needed_parts(job.mode, n.get("tags", []), settings.get("skipDone", True))
+            needs = needed_parts(job.mode, n.get("tags", []), settings.get("skipDone", True),
+                                 n.get("notes", ""), settings.get("replaceMnemonic", False))
             if not needs:
                 continue
             n["needs"] = needs

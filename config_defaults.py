@@ -71,6 +71,7 @@ DEFAULT_CONFIG = {
     "miningFieldMap": {},
     "persona": DEFAULT_PERSONA,
     # Gemini requests background batch jobs may use per quota day (midnight Pacific); 0 = no limit.
-    # The rest of the free quota stays available for the buttons in the app.
-    "batchDailyBudget": 100,
+    # The rest of the free quota stays available for the buttons in the app. Flash-Lite's free
+    # tier was reported at about 500 requests a day per model (Oct 2026), so 300 leaves room.
+    "batchDailyBudget": 300,
 }

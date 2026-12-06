@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 import batch_prompts
 import mnemonic_prompt
-from batch_jobs import BatchRunner, BatchStore, apply_items, create_router, describe_item
+from batch_jobs import BatchRunner, BatchStore, apply_items, create_router, describe_item, needed_parts
 from db import BatchItem, Database, GeminiCall, utcnow
 from gemini_client import GeminiClient, GeminiQuotaError
 
@@ -479,3 +479,13 @@ def test_api_regenerate_all_ready_keeps_what_isnt_redone(api):
     assert client.post(f"/api/batch/jobs/{job_id}/regenerate-ready", json={"parts": ["poem"]}).status_code == 400
     store.update_job(job_id, status="cancelled")
     assert client.post(f"/api/batch/jobs/{job_id}/regenerate-ready", json={}).status_code == 409
+
+
+def test_notes_with_a_saved_mnemonic_are_skipped():
+    saved = "My own note<br><br>### 🎯 TL;DR Hook<br>A hook.<br>### 🧠 RTK Synthesis Story<br>A story."
+    # Older versions tagged ai-mnemonic-reviewed, not ai::mnemonic: the saved text is what counts
+    assert needed_parts("both", ["ai-mnemonic-reviewed"], True, saved) == ["sentence"]
+    assert needed_parts("both", [], True, "My own note only") == ["mnemonic", "sentence"]
+    assert needed_parts("both", [], False, saved) == ["mnemonic", "sentence"]  # not skipping done parts
+    assert needed_parts("mnemonic", [], True, saved, replace=True) == ["mnemonic"]  # a replace job redoes it
+

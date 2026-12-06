@@ -31,7 +31,7 @@ in the server, the runner, works through active jobs one request at a time.
   was wrong (`fix`), so the next request asks only for the missing part. After three tries it
   is marked failed. A reply cut off by the output limit still yields every complete card.
 - **Quota.** All batch requests in a quota day share a budget (`batchDailyBudget`, default
-  100, counted from the call log: answered Gemini requests with task `batch`), so the
+  300, counted from the call log: answered Gemini requests with task `batch`), so the
   buttons in the app keep some quota. When the budget or every model's quota is spent, the
   job waits until the reset and resumes by itself. Busy models delay the job by
   `Retry-After`. A request that fails outright halves the chunk size; four in a row pause the job.
@@ -42,8 +42,9 @@ in the server, the runner, works through active jobs one request at a time.
 
 ## Consequences
 
-- The free tier goes much further. At 8 cards per request, 100 requests a day covers about
-  800 cards; a 1,657-note Tango N2 deck takes about 3 days.
+- The free tier goes much further. At 8 cards per request, 300 requests a day covers about
+  2,400 cards; a 1,657-note Tango N2 deck takes about a day. (The default was 100 until
+  2026-12-06; Flash-Lite's free tier was reported at about 500 requests a day per model.)
 - Batch prompts skip the RAG "confusable cards" contrast that the card screen adds;
   regenerate a mnemonic on the card screen when you want one.
 - With an OpenAI-compatible fallback provider configured, batch requests fall through to it
