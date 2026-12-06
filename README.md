@@ -79,7 +79,7 @@ Every mode follows the same rules, on the card screen and in batch jobs alike (`
 ### 10. 📦 Batch Jobs (background, several cards per request)
 - **Whole decks, not one card at a time**: open **📦 Batch** in the navbar, pick a deck and which cards (leeches, suspended leeches, or every card) or type any Anki search, and choose *mnemonic & sentence*, *sentence only* or *mnemonic only*.
 - **Several cards per Gemini request** (8 by default, up to 20). The free tier limits requests per day, not cards, so this gets far more out of the daily quota than one request per mnemonic and per sentence.
-- **Runs in the background** inside the server and survives restarts. When the quota runs out it waits for the reset (midnight Pacific) and carries on by itself. A **daily batch budget** (100 requests by default) leaves the rest of the quota for the buttons in the app.
+- **Runs in the background** inside the server and survives restarts. When the quota runs out it waits for the reset (midnight Pacific) and carries on by itself. A **daily batch budget** (300 requests by default) leaves the rest of the quota for the buttons in the app.
 - **Review first or write automatically**: review each card's mnemonic and sentence (edit, regenerate or skip it) and write them one by one or all at once, or let the job write them to Anki as they arrive. Mnemonics are added to the card's notes; the new sentence replaces the old one and clears its audio.
 - **Never twice**: written notes are tagged `ai::mnemonic` / `ai::sentence`, and new jobs skip what's already done. A card whose sentence fails the furigana and bold checks goes back in the queue with what was wrong, and only the missing part is asked for again. See [`docs/design/0004-batch-jobs.md`](docs/design/0004-batch-jobs.md).
 
@@ -269,7 +269,7 @@ All settings are stored locally in `config.json` (git-ignored). Only the keys yo
 | :--- | :--- | :--- |
 | `apiKey` | `string` | Google Gemini API key. Falls back to the `GEMINI_API_KEY` / `GOOGLE_API_KEY` environment variables. |
 | `model` | `string` | Gemini model ID. `gemini-flash-latest` always points at Google's current Flash model. |
-| `thinkingLevel` | `string` | The most a Gemini 3+ model may think before answering: `low`, `medium` (default) or `high`. Short requests take about the same time at any level. |
+| `thinkingLevel` | `string` | The most a Gemini 3+ model may think before answering: `low`, `medium` (default) or `high`. Short requests take about the same time at any level. Mnemonics and batch jobs always use `high`. |
 | `jlptLevel` | `string` | Target level calibration (`N5`, `N4`, `N3`, `N2`, `N1`, `General`). |
 | `kanjiDeckName` | `string` | Deck with your kanji stories (RTK, NihongoShark, ...). Empty = search any deck named `*Kanji*`. |
 | `kanjiStrategy` | `string` | `hybrid` (deck stories, AI decomposition when missing) or `ai_only` (no kanji deck needed). |

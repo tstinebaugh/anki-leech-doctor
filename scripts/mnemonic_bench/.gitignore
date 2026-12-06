@@ -1,0 +1,14 @@
+results/
+cards.json
+graded.csv
+summary.json
+table.txt
+log*.txt
+judge_cache.json
+pair_cache.json
+calib_*.json
+my_*.json
+blind_key.json
+heldout/*.json
+heldout/results/
+heldout/graded.csv

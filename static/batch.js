@@ -245,7 +245,7 @@ function renderBatchJobs() {
         <code class="batch-job-query">${escapeHtml(job.query)}</code>
         ${jobProgressHtml(job)}
         <p class="batch-job-counts">${counts}</p>
-        <p class="batch-job-meta">${escapeHtml(MODE_LABEL[job.mode] || job.mode)} · ${job.applyMode === "auto" ? "writes automatically" : "review first"} · ${job.chunkSize}/request · ${job.requests} requests</p>
+        <p class="batch-job-meta">${escapeHtml(MODE_LABEL[job.mode] || job.mode)} · ${job.applyMode === "auto" ? "writes automatically" : "review first"}${job.settings && job.settings.replaceMnemonic ? " · replaces old mnemonics" : ""} · ${job.chunkSize}/request · ${job.requests} requests</p>
         ${jobNoteHtml(job)}
         <div class="batch-job-actions">${buttons}</div>
       </article>`;
@@ -386,6 +386,9 @@ function itemHtml(item) {
   const old = item.oldSentence && item.oldSentence.sentKanji && item.sentence
     ? `<details class="batch-old-sentence"><summary>Current sentence on the card</summary>${sentenceHtml(item.oldSentence)}</details>`
     : "";
+  const replaced = item.replacesMnemonic && item.status !== "applied"
+    ? `<details class="batch-old-sentence"><summary>Replaces this mnemonic on the card</summary><div class="batch-item-mnemonic">${renderMarkdown(item.replacesMnemonic)}</div></details>`
+    : "";
   const error = item.error && item.status !== "applied"
     ? `<p class="batch-item-error">⚠ ${escapeHtml(item.error)}${item.attempts ? ` (attempt ${item.attempts})` : ""}</p>`
     : "";
@@ -423,6 +426,7 @@ function itemHtml(item) {
       </header>
       <div class="batch-item-view">
         ${item.mnemonic ? `<div class="batch-item-mnemonic">${renderMarkdown(item.mnemonic)}</div>` : ""}
+        ${replaced}
         ${sentenceHtml(item.sentence)}
         ${old}
         ${error}
@@ -575,6 +579,7 @@ async function submitBatchJob(e) {
     applyMode: radio("batch-apply"),
     chunkSize: Number($b("batch-chunk").value) || 8,
     skipDone: $b("batch-skip-done").checked,
+    replaceMnemonic: $b("batch-replace-mnemonic").checked,
     personas: state.activePersonas,
     jlptLevel: $b("batch-jlpt").value,
     mnemonicStyle: state.mnemonicStyle,

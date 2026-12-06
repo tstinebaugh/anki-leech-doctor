@@ -19,7 +19,7 @@ MIN_MNEMONIC_CHARS = 40
 # Output tokens per part per card (a full playful mnemonic with emoji headings runs 250-400),
 # plus headroom for thinking, which counts towards the same limit.
 TOKENS_PER_PART = {"mnemonic": 1200, "sentence": 350}
-THINKING_HEADROOM = 4096
+THINKING_HEADROOM = 8192  # mnemonics are asked for with high thinking (gemini_client.THINK_HARDER_TASKS)
 MAX_OUTPUT_TOKENS = 32768
 
 
@@ -66,6 +66,8 @@ def system_instruction(
             "- rationale: one sentence on why this scene makes the word stick",
             "Grammar cards: use the pattern naturally and bold the whole conjugated chunk (no 〜 symbol).",
         ]
+    if "mnemonic" in parts and _uses_rtk_sections(style):
+        sections += ["", worked_examples()]
     sections += [
         "",
         "# REPLY FORMAT",
@@ -75,6 +77,79 @@ def system_instruction(
         "Leave out the keys a card does not need. JSON only, no code fences.",
     ]
     return "\n".join(sections)
+
+
+# Worked examples, a checklist to run before replying, and what mattered most in reviewed
+# output: prompt "V4" in docs/research/2026-12-06-mnemonic-model-prompt-benchmark.md. On 56
+# held-out cards it raised Flash-Lite's rule score from 0.87 to 0.95. The examples use the RTK
+# style's sections, so other styles (which have their own headings and lengths) go without.
+_EXAMPLE_CARDS = [
+    {"id": 901, "needs": ["mnemonic"], "word": "話す", "reading": "話[はな]す", "meaning": "to talk; to speak",
+     "kanji": [{"kanji": "話", "keyword": "talk", "story": "A tongue that keeps saying things: that's talk.",
+                "components": [{"part": "言", "keyword": "say"}, {"part": "舌", "keyword": "tongue"}]}]},
+    {"id": 902, "needs": ["mnemonic"], "word": "教室", "reading": "教室[きょうしつ]", "meaning": "classroom",
+     "kanji": [{"kanji": "教", "keyword": "teach",
+                "components": [{"part": "孝", "keyword": "filial piety"}, {"part": "攵", "meaning": "taskmaster"}]},
+               {"kanji": "室", "keyword": "room",
+                "components": [{"part": "宀", "meaning": "house"}, {"part": "?"}]}]},
+]
+_EXAMPLE_REPLY = [
+    {"id": 901, "mnemonic": (
+        "### 🎯 TL;DR Hook\nA giant 舌 (tongue) licks every word you 言 (say) until your friend shouts "
+        "\"Hannah, sue!\" (はなす) and you can finally talk.\n\n"
+        "### 🧠 RTK Synthesis Story\nHannah opens her mouth to 言 (say) hello, but her huge 舌 (tongue) flops out "
+        "first and wraps around each word before it escapes. Her lawyer friend slams the table and yells "
+        "\"Hannah, sue!\" (はなす), so she sues her own tongue. The judge orders the 舌 (tongue) to let go of the "
+        "words it grabbed. Freed at last, the words pour out and Hannah can 話 (talk): to talk, to speak.\n\n"
+        "### 🔊 Phonetic Reading Link\n\"Hannah, sue!\" (はなす) is the lawyer's shout that makes the tongue release her words.")},
+    {"id": 902, "mnemonic": (
+        "### 🎯 TL;DR Hook\nThe 教 (teach) taskmaster shoves you into a 室 (room) and barks \"Cue! Oh, she sits!\" "
+        "(きょうしつ): you're in the classroom.\n\n"
+        "### 🧠 RTK Synthesis Story\nA son full of 孝 (filial piety) bows politely, and a 攵 (taskmaster) cracks "
+        "a whip over his head until he will 教 (teach). The taskmaster marches him under the roof of a 宀 (house) "
+        "and through an arrow-shaped doorway into one 室 (room) with a single empty chair. On cue the taskmaster "
+        "yells \"Cue! Oh, she sits!\" (きょうしつ) and a pupil drops into the chair. The lesson starts: this room "
+        "is a classroom.\n\n"
+        "### 🔊 Phonetic Reading Link\n\"Cue! Oh, she sits!\" (きょうしつ) is the taskmaster's cue as the pupil takes the chair.")},
+]
+_CHECKLIST = """# BEFORE YOU REPLY, check every card and fix any that fails:
+1. Every character in the mnemonic is the card's own kanji or one of its listed components, and each is followed by its own keyword/meaning in brackets, spelled exactly as given.
+2. Every listed component of every kanji appears in the story.
+3. No "?" and no character is written for unnamed parts.
+4. The sound-alike is English words (not romaji) and is followed by the reading in kana.
+5. The last sentence of the story states the English meaning.
+6. The story is 60-90 words; the hook 15-30 words.
+7. The three sections are present with their exact headings.
+8. Multi-kanji words: the hook names only the word's kanji, no components.
+9. In the story, one part acts on another and that action causes the meaning."""
+_EMPHASIS = """# WHAT MATTERS MOST (from reviewing earlier output)
+- Cause and effect, not a list. Weak: "A woman and a child are there; everyone likes her." Strong: "The 女 (woman) scoops up the 子 (child) and hugs it so tightly that everyone watching melts: she is liked." One part DOES something to another, and that action is WHY the meaning happens.
+- One sound-alike per reading, covering every mora in order (すかれる = su-ka-re-ru: "Scar, Ray, rue!" not "Sue, car"). Two to four ordinary English words. No hyphenated syllables, no romaji, no made-up spellings.
+- A word of two or more kanji: the hook names only the word's kanji with their keywords, never their components.
+- An unnamed part ("?") is described in words (its look, or the learner's story); never write "?" or "the ? part".
+- Each sentence moves the scene forward; drop scenery that carries no part, sound or meaning."""
+
+
+def _uses_rtk_sections(style: str) -> bool:
+    return mnemonic_prompt.mnemonic_style_parts(style)[1] == "### 🧠 RTK Synthesis Story"
+
+
+def worked_examples() -> str:
+    return "\n".join([
+        "# WORKED EXAMPLES (illustrations only: never reuse their scenes or sound-alikes)",
+        "Input:",
+        json.dumps(_EXAMPLE_CARDS, ensure_ascii=False, indent=1),
+        "Reply:",
+        json.dumps(_EXAMPLE_REPLY, ensure_ascii=False, indent=1),
+        "Note how: every part is written as character + (exact keyword or meaning); the \"?\" part of 室 is "
+        "described by its look (\"an arrow-shaped doorway\") with no character; the parts act on each other; the "
+        "sound-alike is real English words followed by the kana; the story ends on the meaning; the hook of the "
+        "two-kanji word joins the kanji by keyword only.",
+        "",
+        _CHECKLIST,
+        "",
+        _EMPHASIS,
+    ])
 
 
 def card_payload(card: Dict[str, Any]) -> Dict[str, Any]:
@@ -135,9 +210,11 @@ def _salvage_objects(text: str) -> List[Dict[str, Any]]:
     return objects
 
 
-def check_results(cards: List[Dict[str, Any]], raw: str) -> Dict[int, Dict[str, Any]]:
+def check_results(cards: List[Dict[str, Any]], raw: str, style: str = "playful") -> Dict[int, Dict[str, Any]]:
     """{card id: {"mnemonic": str|None, "sentence": dict|None, "errors": [...]}} for every card
-    asked about. A part is set only when it passed the same checks as the single-card buttons."""
+    asked about. A part is set only when it passed the same checks as the single-card buttons.
+    A mnemonic that fails mnemonic_prompt.check_mnemonic is still kept on a card's last try
+    (`final`), so there is something to review."""
     by_id: Dict[int, Dict[str, Any]] = {}
     for obj in parse_reply(raw):
         try:
@@ -154,9 +231,13 @@ def check_results(cards: List[Dict[str, Any]], raw: str) -> Dict[int, Dict[str, 
             result["errors"].append("The reply had no entry for this card.")
             continue
         if "mnemonic" in card["needs"]:
-            text = clean_mnemonic_text(str(obj.get("mnemonic") or ""))
+            payload = mnemonic_prompt.card_payload(card)
+            text = mnemonic_prompt.tidy_mnemonic(clean_mnemonic_text(str(obj.get("mnemonic") or "")), payload)
+            problems = mnemonic_prompt.check_mnemonic(text, payload, style)
             if len(text) < MIN_MNEMONIC_CHARS:
                 result["errors"].append("The mnemonic was missing or too short.")
+            elif problems and not card.get("final"):
+                result["errors"] += [f"Mnemonic: {p}" for p in problems]
             else:
                 result["mnemonic"] = text
         if "sentence" in card["needs"]:
