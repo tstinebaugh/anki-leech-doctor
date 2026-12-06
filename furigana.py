@@ -40,6 +40,18 @@ _SPLITTERS = re.compile(rf"[{KANA}　-〿！-／：-＠［-｀｛-･(\"']$")
 # A space Anki consumes: the next run of characters (up to a space or '>') is a block's base
 _STARTS_BLOCK = re.compile(r"[^ >\[\]\n]+\[")
 _HONORIFIC_PREFIXES = "おご"
+# A reading written after the closing bold tag: '<b>接近</b>[せっきん]'. Anki stops a block's
+# base at '>', so that reading would belong to nothing and show as text.
+_READING_AFTER_BOLD = re.compile(r"</b>[ ]*([\[［][^\[\]［］\n]+[\]］])", re.IGNORECASE)
+# A block that follows another block, with only bold tags in between: '東京[とうきょう]大学[だいがく]',
+# '友達[ともだち]<b>接近[せっきん]</b>'. Separated by one space right before its base, inside the tag.
+_BLOCK_AFTER_BLOCK = re.compile(r"\]((?:</?b>)*)(?=[^ \[\]<>\n]+\[)", re.IGNORECASE)
+
+
+def move_reading_into_bold(text: str) -> str:
+    """'<b>接近</b>[せっきん]する' -> '<b>接近[せっきん]</b>する'. A reading right after </b>
+    can only belong to the bolded word, so moving it inside never changes what it covers."""
+    return _READING_AFTER_BOLD.sub(r"\1</b>", text or "")
 
 
 def _fits(base: str, reading: str) -> bool:
@@ -100,7 +112,7 @@ def normalize_furigana(text: str) -> str:
     if not text:
         return ""
     s = (
-        str(text)
+        move_reading_into_bold(str(text))
         .replace("&nbsp;", " ")
         .replace(" ", " ")
         .replace("　", " ")
@@ -136,7 +148,10 @@ def normalize_furigana(text: str) -> str:
             return " "
         return ""
 
-    return re.sub(r"\[[^\]\n]*\]| +", fix, joined).strip()
+    spaced = re.sub(r"\[[^\]\n]*\]| +", fix, joined).strip()
+    # Anki consumes this space, so it never shows, but it keeps every block visibly its own word
+    # in the editor: '東京[とうきょう] 大学[だいがく]', '友達[ともだち]<b> 接近[せっきん]</b>'.
+    return _BLOCK_AFTER_BLOCK.sub(r"]\1 ", spaced)
 
 
 def to_plain(text: str) -> str:

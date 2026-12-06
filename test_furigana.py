@@ -1,8 +1,10 @@
 """Anki bracket-furigana cleanup. Expected outputs follow Anki's furigana filter: a reading
 covers everything back to the previous space or '>', and that one space is consumed."""
+import re
+
 import pytest
 
-from furigana import clean_sentence_pair, kanji_without_reading, normalize_furigana, to_plain
+from furigana import ANKI_BLOCK, clean_sentence_pair, kanji_without_reading, normalize_furigana, to_plain
 
 CASES = [
     # already correct: untouched
@@ -21,7 +23,7 @@ CASES = [
     ("に <b> 参加[さんか]</b>", "に<b> 参加[さんか]</b>"),
     # space between kanji and bracket, spaces inside brackets, full-width brackets, nbsp
     ("社員 [しゃいん]", "社員[しゃいん]"),
-    ("絶[ぜっ ]対[たい]", "絶[ぜっ]対[たい]"),
+    ("絶[ぜっ ]対[たい]", "絶[ぜっ] 対[たい]"),  # one space between blocks; Anki consumes it
     ("会社［かいしゃ］に 行[い]く", "会社[かいしゃ]に 行[い]く"),
     ("じゃん&nbsp;拳[けん]", "じゃん 拳[けん]"),
     # okurigana inside the block moves after it
@@ -124,3 +126,48 @@ def test_extra_bold_words_are_unbolded():
     # One bold span, or none containing the target: leave it for validation
     assert keep_target_bold("<b> 猫[ねこ]</b>", "犬") == "<b> 猫[ねこ]</b>"
     assert keep_target_bold("<b>ばかり</b>と<b>だけ</b>", "〜ばかり") == "<b>ばかり</b>とだけ"
+
+
+def test_reading_after_bold_moves_inside():
+    # Anki stops a reading's base at '>', so '<b>接近</b>[せっきん]' would show the reading as text
+    assert normalize_furigana("コーナーに<b>接近</b>[せっきん]する。") == "コーナーに<b>接近[せっきん]</b>する。"
+    assert normalize_furigana("<b>接近</b> [せっきん]") == "<b>接近[せっきん]</b>"
+    assert normalize_furigana("<b> 猫[ねこ]</b>が") == "<b> 猫[ねこ]</b>が"  # already right: unchanged
+
+
+@pytest.mark.parametrize("raw, fixed", [
+    ("東京[とうきょう]大学[だいがく]", "東京[とうきょう] 大学[だいがく]"),
+    ("7[しち]人[にん]", "7[しち] 人[にん]"),
+    # a space before <b> would show on the card; it goes inside the tag, right before the base
+    ("友達[ともだち] <b>接近</b>[せっきん]した", "友達[ともだち]<b> 接近[せっきん]</b>した"),
+    ("毎日[まいにち]<b>勉強[べんきょう]</b>する", "毎日[まいにち]<b> 勉強[べんきょう]</b>する"),
+    ("<b>猫[ねこ]</b>王様[おうさま]", "<b>猫[ねこ]</b> 王様[おうさま]"),
+    ("<b>家族[かぞく]</b>は 7[しち]人[にん]です。", "<b>家族[かぞく]</b>は 7[しち] 人[にん]です。"),
+])
+def test_blocks_after_blocks_get_one_space(raw, fixed):
+    assert normalize_furigana(raw) == fixed
+    # Anki consumes that space: every reading sits over the same characters, and no gap shows
+    def anki(s):
+        return re.sub(r"<[^>]+>", "", ANKI_BLOCK.sub(r"{\1|\2}", s))
+    assert anki(fixed) == anki(fixed.replace("] ", "]").replace("<b> ", "<b>"))
+
+
+@pytest.mark.parametrize("raw, target, bold", [
+    ("ボールが<b>当</b>[あ]たって、", "当たる[2]", "<b>当[あ]たって</b>"),  # conjugated: the deck bolds it whole
+    ("ボールが<b>当</b>[あ]たると 危[あぶ]ない", "当たる", "<b>当[あ]たる</b>"),  # particle stays out
+    ("みんなに<b>好</b>[す]かれる 人[ひと]", "好かれる", "<b>好[す]かれる</b>"),
+    ("学校[がっこう]に<b>馴染</b>[なじ]んできた", "馴染む", "<b>馴染[なじ]んできた</b>"),  # godan: む -> ん
+    ("紙[かみ]で<b>包</b>[つつ]んで", "包む", "<b>包[つつ]んで</b>"),  # te-form で is not the particle
+    ("駅[えき]から<b>出</b>[で]ます", "出る", "<b>出[で]ます</b>"),  # ichidan: る drops
+    ("この 店[みせ]は<b>高</b>[たか]いです", "高い", "<b>高[たか]い</b>"),  # polite です stays out
+    ("<b>変</b>[へん]なファッション", "変な", "<b>変[へん]な</b>"),
+    ("ラックは<b>頑丈</b>[がんじょう]だ", "頑丈", "<b>頑丈[がんじょう]</b>"),  # no okurigana: nothing joins
+    ("魚[さかな]が<b>焦[こ]げ</b>てしまった", "焦げる", "<b>焦[こ]げ</b>"),  # reading already inside: left alone
+])
+def test_misplaced_reading_is_repaired_with_its_okurigana(raw, target, bold):
+    from gemini_client import keep_target_bold, validate_persona_sentence
+    from furigana import clean_sentence_pair
+    kanji, furigana = clean_sentence_pair("", keep_target_bold(raw, target))
+    assert re.search(r"<b>.*?</b>", furigana).group(0).replace(" ", "") == bold
+    ok, errors = validate_persona_sentence({"sent_kanji": kanji, "sent_furigana": furigana}, re.sub(r"\[\d+\]", "", target))
+    assert ok, errors

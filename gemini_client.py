@@ -18,7 +18,7 @@ from config_defaults import CONFIG_PATH as DEFAULT_CONFIG_PATH, DEFAULT_CONFIG
 import mnemonic_prompt
 import model_catalog
 from db import Database, get_database
-from furigana import clean_sentence_pair, kanji_without_reading, normalize_furigana
+from furigana import clean_sentence_pair, kanji_without_reading, move_reading_into_bold, normalize_furigana
 
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 
@@ -461,11 +461,67 @@ def _strip_json_fences(raw: str) -> str:
     return clean.strip()
 
 
-def keep_target_bold(sent_furigana: str, target: str) -> str:
-    """Removes <b> from spans that don't contain the target word, when at least one does.
+# Particles that end a word: not part of a conjugated verb or adjective's bold span.
+_TRAILING_PARTICLES = ("から", "まで", "より", "けど", "と", "が", "を", "に", "で", "は", "も", "へ", "の", "や", "か", "よ", "ね")
+# The kana a one-kana ending can turn into when the word conjugates (godan verbs, い-adjectives).
+_CONJUGATION_STARTS = {
+    "う": "わいうえおっ", "く": "かきくけこい", "ぐ": "がぎぐげごい", "す": "さしすせそ", "つ": "たちつてとっ",
+    "ぬ": "なにぬねのん", "ぶ": "ばびぶべぼん", "む": "まみむめもん", "い": "いくかけさ",
+    # godan る (らりるれろっ) and ichidan る, which drops: 出る -> 出ます, 着ない, 来て, 為ません
+    "る": "らりるれろっまなてたよさし",
+}
+# Polite copula after an adjective is not part of it: the deck bolds 高い, not 高いです.
+_TRAILING_COPULA = ("でしょう", "でした", "です")
 
-    Models sometimes bold extra words ('<b>猫</b>が<b>王様</b>のように<b>振る舞う</b>').
+
+def _extend_bold_over_okurigana(sent_furigana: str, target: str) -> str:
+    """'<b>当[あ]</b>たって、' -> '<b>当[あ]たって</b>、' for a target with okurigana (当たる).
+
+    Models that misplace the reading ('<b>当</b>[あ]たる') bold only the kanji. The deck bolds
+    a conjugated word whole (<b>飼[か]って</b>), so the kana right after the span join it when
+    they start like the target's okurigana, minus a trailing particle ('たると' -> 'たる').
+    Without a tokenizer an auxiliary can join too ('んできた'); it only changes what is bold."""
+    plain_target = re.sub(r"\[[^\]]*\]", "", target or "")
+    okurigana = re.search(r"[ぁ-ゖ]+$", plain_target)
+    if not okurigana or not re.search(rf"[{KANJI_CHARS}]", plain_target):
+        return sent_furigana
+    okuri = okurigana.group(0)
+
+    def conjugates(run: str) -> bool:
+        # 求める -> めて: everything but the last kana stays; 馴染む -> んで, 上手い -> く: the
+        # last kana changes within its row
+        if len(okuri) > 1:
+            return run.startswith(okuri[:-1])
+        return run[0] in _CONJUGATION_STARTS.get(okuri, okuri)
+
+    def extend(m: re.Match) -> str:
+        run = m.group(2)
+        if not conjugates(run):
+            return m.group(0)
+        trimmed = True
+        while trimmed:
+            trimmed = False
+            for tail in _TRAILING_COPULA + _TRAILING_PARTICLES:
+                # 包んで, 泳いで: that で is the て-form, not the particle
+                te_form = tail == "で" and run[-2:-1] in ("ん", "い")
+                if run.endswith(tail) and len(run) - len(tail) >= 1 and not te_form:
+                    run = run[: -len(tail)]
+                    trimmed = True
+                    break
+        return f"{m.group(1)}{run}</b>{m.group(2)[len(run):]}"
+
+    return re.sub(r"(<b>[^<]*\])</b>([ぁ-ゖ]+)", extend, sent_furigana)
+
+
+def keep_target_bold(sent_furigana: str, target: str) -> str:
+    """Repairs and trims the target's bold span.
+
+    - A reading written after the bold ('<b>当</b>[あ]たる') moves inside it, and the
+      okurigana join the span ('<b>当[あ]たる</b>').
+    - <b> is removed from spans that don't contain the target word, when at least one does:
+      models sometimes bold extra words ('<b>猫</b>が<b>王様</b>のように<b>振る舞う</b>').
     """
+    sent_furigana = _extend_bold_over_okurigana(move_reading_into_bold(sent_furigana), target)
     kanji = re.findall(rf"[{KANJI_CHARS}]", target)
 
     def has_target(span: str) -> bool:
