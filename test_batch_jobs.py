@@ -489,3 +489,29 @@ def test_notes_with_a_saved_mnemonic_are_skipped():
     assert needed_parts("both", [], False, saved) == ["mnemonic", "sentence"]  # not skipping done parts
     assert needed_parts("mnemonic", [], True, saved, replace=True) == ["mnemonic"]  # a replace job redoes it
 
+
+@pytest.mark.parametrize("style, parts, has_examples", [
+    ("playful", ["mnemonic"], True),
+    ("playful", ["mnemonic", "sentence"], True),
+    ("playful", ["sentence"], False),  # nothing to illustrate
+    ("cinematic", ["mnemonic"], False),  # the examples use the RTK style's own sections
+    ("minimalist", ["mnemonic"], False),
+    ("historical", ["mnemonic"], False),
+])
+def test_worked_examples_only_for_rtk_mnemonics(style, parts, has_examples):
+    system = batch_prompts.system_instruction(style, "tone", "", "N3", [], parts)
+    assert ("# WORKED EXAMPLES" in system) is has_examples
+    assert system.count("# WORKED EXAMPLES") <= 1
+    if has_examples:  # before the reply format, after everything the examples illustrate
+        assert system.index("# MNEMONIC") < system.index("# WORKED EXAMPLES") < system.index("# REPLY FORMAT")
+        assert "9. In the story, one part acts on another" in system
+        assert "# WHAT MATTERS MOST" in system
+
+
+def test_worked_examples_follow_the_rules_they_teach():
+    # The example replies must pass the same check every generated mnemonic must pass
+    for card, reply in zip(batch_prompts._EXAMPLE_CARDS, batch_prompts._EXAMPLE_REPLY):
+        assert "### 🧠 RTK Synthesis Story" in reply["mnemonic"]
+        assert set(card) >= {"id", "needs", "word", "reading", "meaning", "kanji"}
+        story = reply["mnemonic"].split("### 🧠 RTK Synthesis Story")[1].split("###")[0]
+        assert 60 <= len(story.split()) <= 90
