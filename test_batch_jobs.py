@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import batch_prompts
+import kanjidic
 import mnemonic_prompt
 from batch_jobs import BatchRunner, BatchStore, apply_items, create_router, describe_item, needed_parts
 from db import BatchItem, Database, GeminiCall, utcnow
@@ -497,12 +498,15 @@ def test_notes_with_a_saved_mnemonic_are_skipped():
     ("cinematic", ["mnemonic"], False),  # the examples use the RTK style's own sections
     ("minimalist", ["mnemonic"], False),
     ("historical", ["mnemonic"], False),
+    ("meaning", ["mnemonic"], True),  # its own examples, below
 ])
 def test_worked_examples_only_for_rtk_mnemonics(style, parts, has_examples):
     system = batch_prompts.system_instruction(style, "tone", "", "N3", [], parts)
     assert ("# WORKED EXAMPLES" in system) is has_examples
     assert system.count("# WORKED EXAMPLES") <= 1
-    if has_examples:  # before the reply format, after everything the examples illustrate
+    if has_examples and style == "meaning":
+        assert batch_prompts.meaning_first_examples() in system and "# WHAT MATTERS MOST" not in system
+    elif has_examples:  # before the reply format, after everything the examples illustrate
         assert system.index("# MNEMONIC") < system.index("# WORKED EXAMPLES") < system.index("# REPLY FORMAT")
         assert "9. In the story, one part acts on another" in system
         assert "# WHAT MATTERS MOST" in system
@@ -515,3 +519,87 @@ def test_worked_examples_follow_the_rules_they_teach():
         assert set(card) >= {"id", "needs", "word", "reading", "meaning", "kanji"}
         story = reply["mnemonic"].split("### 🧠 RTK Synthesis Story")[1].split("###")[0]
         assert 60 <= len(story.split()) <= 90
+
+
+def test_meaning_first_examples_follow_the_rules_they_teach():
+    for card, reply in zip(batch_prompts._MEANING_FIRST_CARDS, batch_prompts._MEANING_FIRST_REPLY):
+        payload = {k: v for k, v in card.items() if k not in ("id", "needs")}
+        assert mnemonic_prompt.check_mnemonic(reply["mnemonic"], payload, "meaning") == []
+        # The example reading splits are what the app itself would send
+        split = kanjidic.reading_parts(card["word"], card["reading"])
+        assert [{k: v for k, v in p.items() if k != "known_words"} for p in card["reading_parts"]] == split
+        scene = reply["mnemonic"].split("### 🎬 Scene")[1].split("###")[0]
+        assert 15 <= len(scene.split()) <= 35
+
+
+V2_TAG = "ai::mnemonic::v2"
+
+
+def test_a_meaning_first_job_backfills_or_upgrades_by_its_own_tag():
+    v1_saved = "<h3>🎯 TL;DR Hook</h3><p>Hook</p>"
+    v2_saved = "<h3>🧩 Meaning</h3><p>結 (tie)</p>"
+    need = lambda tags, notes="", replace=False: needed_parts("mnemonic", tags, True, notes, replace, "meaning")  # noqa: E731
+    # Adding below (no replace): any mnemonic already there counts as done
+    assert need(["ai::mnemonic"]) == [] and need([V2_TAG]) == [] and need([], v1_saved) == []
+    assert need([]) == ["mnemonic"]
+    # Replacing: only a mnemonic in its own format is done, so older ones are upgraded
+    assert need(["ai::mnemonic"], v1_saved, replace=True) == ["mnemonic"]
+    assert need([], v1_saved, replace=True) == ["mnemonic"]
+    assert need([V2_TAG], replace=True) == [] and need([], v2_saved, replace=True) == []
+    # An older-style job that replaces redoes meaning-first notes the same way
+    assert needed_parts("mnemonic", [V2_TAG], True, v2_saved, True, "playful") == ["mnemonic"]
+    assert needed_parts("mnemonic", ["ai::mnemonic"], True, "", True, "playful") == []
+
+
+def test_meaning_first_results_are_tagged_v2_and_replacing_drops_the_old_tag(database):
+    store = BatchStore(database)
+    anki = _anki([])
+    for replace, removed in ((False, False), (True, True)):
+        anki.reset_mock()
+        job_id = store.create_job("j", "q", "mnemonic", "review", 8, {"mnemonicStyle": "meaning", "replaceMnemonic": replace})
+        store.add_items(job_id, [_note(1)])
+        item = store.items(job_id, None, 0, 1)[0]
+        store.update_item(item.id, status="ready", mnemonic="### 🧩 Meaning\nx")
+
+        assert apply_items(store, anki, [item.id]) == ([item.id], [])
+
+        anki.add_note_tags.assert_called_once_with(1, V2_TAG)
+        assert anki.remove_note_tags.called is removed
+        if removed:  # before the new tag goes on
+            anki.remove_note_tags.assert_called_once_with(1, f"ai::mnemonic {V2_TAG}")
+            calls = [c[0] for c in anki.method_calls if c[0] in ("remove_note_tags", "add_note_tags")]
+            assert calls == ["remove_note_tags", "add_note_tags"]
+
+
+@pytest.mark.anyio
+async def test_a_meaning_first_job_sends_reading_parts_anchored_to_known_words(database):
+    gemini = FakeGemini()
+    gemini.config["kanjiDeckName"] = "RTK"
+    anki = _anki([_note(1, word="結構")])
+    anki.notes_for_batch.return_value[0]["vocabFurigana"] = "結構[けっこう]"
+    anki.vocab_readings.return_value = [("結果", "結果[けっか]"), ("構造", "構造[こうぞう]")]
+    runner = _runner(database, gemini, anki)
+    job_id = runner.store.create_job("N2", "q", "mnemonic", "review", 8, {"mnemonicStyle": "meaning", "skipDone": True})
+    await _step(runner, job_id)  # load
+
+    await _step(runner, job_id)
+    await _step(runner, job_id)  # the known-word index is built once, not per request
+
+    parts = gemini.calls[0][0][0]["readingParts"]
+    assert [(p["kanji"], p["reading"], p.get("known_words")) for p in parts] == [
+        ("結", "けっ", ["結果 (けっか)"]), ("構", "こう", ["構造 (こうぞう)"])]
+    anki.vocab_readings.assert_called_once()
+    assert '-"deck:RTK"' in anki.vocab_readings.call_args.args[0]
+    assert gemini.calls[0][1]["mnemonic_style"] == "meaning"
+
+
+@pytest.mark.anyio
+async def test_older_style_jobs_send_no_reading_parts(database):
+    gemini = FakeGemini()
+    anki = _anki([_note(1, word="結構")])
+    runner = _runner(database, gemini, anki)
+    job_id = _job(runner, mode="mnemonic")
+    await _step(runner, job_id)
+    await _step(runner, job_id)
+    assert "readingParts" not in gemini.calls[0][0][0]
+    anki.vocab_readings.assert_not_called()

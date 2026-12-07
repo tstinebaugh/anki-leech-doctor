@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 logger = logging.getLogger(__name__)
 
 from config_defaults import CONFIG_PATH as DEFAULT_CONFIG_PATH, DEFAULT_CONFIG
+import kanjidic
 import mnemonic_prompt
 import model_catalog
 from db import Database, get_database
@@ -1416,11 +1417,16 @@ Return valid JSON with keys:
         tone: Optional[str] = None,
         confusable_cards: Optional[List[Dict[str, Any]]] = None,
         card_type: str = "vocab",
+        reading_parts: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """One card's mnemonic, from the same prompt batch jobs use (mnemonic_prompt).
         `kanji_details` should include the learner's entries for the kanji's components too
-        (mnemonic_prompt.component_chars), so stories use their keywords for the parts."""
+        (mnemonic_prompt.component_chars), so stories use their keywords for the parts.
+        Meaning-first mnemonics also get the word's reading split over its kanji
+        (kanjidic.reading_parts, with known-word anchors when the caller has them)."""
         style = (mnemonic_style or self.mnemonic_style).lower()
+        if mnemonic_prompt.is_meaning_first(style) and card_type != "grammar" and reading_parts is None:
+            reading_parts = kanjidic.reading_parts(vocab_kanji, vocab_furigana)
         card = {
             "vocabKanji": vocab_kanji,
             "vocabFurigana": vocab_furigana,
@@ -1431,6 +1437,8 @@ Return valid JSON with keys:
             "hint": custom_instructions,
             "confusables": confusable_cards or [],
         }
+        if mnemonic_prompt.is_meaning_first(style) and card_type != "grammar":
+            card["readingParts"] = reading_parts
         system_instruction = mnemonic_prompt.single_card_instruction(style, tone or self.mnemonic_tone, self.persona)
         contents = [{"role": "user", "parts": [{"text": mnemonic_prompt.single_card_prompt(card)}]}]
         task = "grammar_mnemonic" if card["type"] == "grammar" else "mnemonic"

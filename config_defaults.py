@@ -61,7 +61,7 @@ DEFAULT_CONFIG = {
     "jlptLevel": "N3",
     "kanjiDeckName": DEFAULT_KANJI_DECK,
     "kanjiStrategy": "hybrid",  # "hybrid" (deck stories + AI fallback) or "ai_only"
-    "mnemonicStyle": "playful",  # "playful", "historical", "cinematic", "minimalist"
+    "mnemonicStyle": "playful",  # "meaning" (meaning-first, v2), "playful", "historical", "cinematic", "minimalist"
     "mnemonicTone": "Absurd, vivid, funny, and memorable with clear phonetic reading puns",
     "targetMiningDeck": DEFAULT_MINING_DECK,
     "grammarDeckBase": DEFAULT_GRAMMAR_DECK_BASE,

@@ -6,7 +6,7 @@ import re
 import unicodedata
 import urllib.error
 import urllib.request
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from config_defaults import (
     DEFAULT_GRAMMAR_DECK_BASE,
@@ -471,6 +471,21 @@ class AnkiClient:
                 })
         return notes
 
+    def vocab_readings(self, query: str, limit: int = 20000) -> List[Tuple[str, str]]:
+        """(word, furigana) for every note an Anki search matches that has both, e.g. the
+        learner's mature cards, used to anchor a new word's readings to words they know."""
+        note_ids = (self.invoke("findNotes", query=query) or [])[:limit]
+        out: List[Tuple[str, str]] = []
+        for i in range(0, len(note_ids), 500):
+            for n in self.invoke("notesInfo", notes=note_ids[i:i + 500]) or []:
+                if not isinstance(n, dict):
+                    continue
+                fields = {k: v["value"] for k, v in (n.get("fields") or {}).items()}
+                word, furigana = pick_field(fields, "vocabKanji").strip(), pick_field(fields, "vocabFurigana").strip()
+                if word and furigana:
+                    out.append((word, furigana))
+        return out
+
     def read_note_roles(self, note_id: int) -> Dict[str, str]:
         """A note's current values by role (notes, sentKanji, ...), read from Anki now."""
         info = self.invoke("notesInfo", notes=[int(note_id)])
@@ -727,6 +742,10 @@ class AnkiClient:
 
     def add_note_tags(self, note_id: int, tags: str) -> bool:
         self.invoke("addTags", notes=[note_id], tags=tags)
+        return True
+
+    def remove_note_tags(self, note_id: int, tags: str) -> bool:
+        self.invoke("removeTags", notes=[note_id], tags=tags)
         return True
 
     def delete_note(self, note_id: int) -> bool:

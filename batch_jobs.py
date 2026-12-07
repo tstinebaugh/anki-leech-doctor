@@ -8,7 +8,9 @@ live in SQLite (db.BatchJob / db.BatchItem), so a restart loses nothing.
 
 Results either wait for review on the Batch screen ("review") or are written to Anki as
 they arrive ("auto"). Written notes get the tag ai::mnemonic and/or ai::sentence, which
-new jobs use to skip notes that are already done.
+new jobs use to skip notes that are already done. Meaning-first mnemonics (the "v2" format)
+are tagged ai::mnemonic::v2 instead, so the two formats can be compared and old notes
+upgraded: a job that replaces mnemonics redoes every note not yet in its own format.
 """
 import asyncio
 import json
@@ -21,6 +23,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import delete, func, select
 
+import kanjidic
 import mnemonic_prompt
 import model_catalog
 from config_defaults import DEFAULT_CONFIG
@@ -31,6 +34,10 @@ from gemini_client import GeminiBusyError, GeminiQuotaError, quota_day_start, se
 logger = logging.getLogger(__name__)
 
 PART_TAGS = {"mnemonic": "ai::mnemonic", "sentence": "ai::sentence"}
+MNEMONIC_V2_TAG = "ai::mnemonic::v2"
+# Words the learner knows well, used to anchor a meaning-first mnemonic's readings
+ANCHOR_QUERY = "prop:ivl>=21 -is:suspended -tag:leech"
+ANCHOR_REFRESH = 6 * 3600   # seconds before the known-word index is built again
 DEFAULT_CHUNK_SIZE = 8
 MAX_CHUNK_SIZE = 20
 MAX_ATTEMPTS = 3            # requests a note may take part in before it is marked failed
@@ -213,18 +220,37 @@ class BatchStore:
             ).scalar() or 0
 
 
-def needed_parts(mode: str, tags: List[str], skip_done: bool, notes: str = "", replace: bool = False) -> List[str]:
+def mnemonic_tag(style: Optional[str]) -> str:
+    """The tag a note gets for a mnemonic in this style: one per format."""
+    return MNEMONIC_V2_TAG if mnemonic_prompt.is_meaning_first(style) else PART_TAGS["mnemonic"]
+
+
+def _has_mnemonic_tag(lower_tags: set) -> bool:
+    return any(t == PART_TAGS["mnemonic"] or t.startswith(PART_TAGS["mnemonic"] + "::") for t in lower_tags)
+
+
+def needed_parts(mode: str, tags: List[str], skip_done: bool, notes: str = "", replace: bool = False,
+                 style: Optional[str] = None) -> List[str]:
     """The parts a note still needs. With skip_done, a part is done when the note has its tag,
     and a mnemonic also when one is already saved in the notes (saved from the card screen or
     by older versions, which tagged ai-mnemonic-reviewed instead): a job would add a second.
-    A job that replaces mnemonics still redoes those."""
+    A job that replaces mnemonics redoes every note whose mnemonic isn't in the job's own
+    format yet (its tag, or for meaning-first also its heading): that is how old notes are upgraded."""
     lower = {t.lower() for t in tags}
-    saved = not replace and bool(mnemonic_prompt.split_saved_mnemonics(notes or "")[1].strip())
 
     def done(part: str) -> bool:
-        return PART_TAGS[part] in lower or (part == "mnemonic" and saved)
+        if part == "sentence":
+            return PART_TAGS["sentence"] in lower
+        if replace:
+            return mnemonic_tag(style) in lower or (
+                mnemonic_prompt.is_meaning_first(style) and mnemonic_prompt.has_meaning_first(notes))
+        return _has_mnemonic_tag(lower) or bool(mnemonic_prompt.split_saved_mnemonics(notes or "")[1].strip())
 
     return [p for p in MODES[mode] if not (skip_done and done(p))]
+
+
+def job_style(job: Optional[BatchJob]) -> Optional[str]:
+    return json.loads(job.settings or "{}").get("mnemonicStyle") if job else None
 
 
 def item_needs(item: BatchItem, mode: str) -> List[str]:
@@ -280,6 +306,8 @@ class BatchRunner:
         self._chunk_override: Dict[int, int] = {}
         self.current_job_id: Optional[int] = None
         self.activity = "Idle"
+        self._anchors: Optional[kanjidic.AnchorIndex] = None
+        self._anchors_at = 0.0
 
     @property
     def store(self) -> BatchStore:
@@ -361,6 +389,8 @@ class BatchRunner:
 
         settings = json.loads(job.settings or "{}")
         stored = await self._with_part_keywords(items, job.mode)
+        meaning_first = mnemonic_prompt.is_meaning_first(settings.get("mnemonicStyle"))
+        anchors = await self.anchor_index() if meaning_first else None
         cards, sent = [], []
         for it in items:
             card = stored[it.id]
@@ -369,11 +399,16 @@ class BatchRunner:
                 store.update_item(it.id, status="ready", error=None, generated_at=utcnow())
                 continue
             sent.append(it)
-            cards.append({
+            card = {
                 **card, "id": it.id, "needs": needs, "type": "grammar" if card.get("isGrammar") else "vocab",
                 "kanji": card.get("kanjiDetails") or {}, "fix": it.error if it.attempts else None,
                 "final": it.attempts + 1 >= MAX_ATTEMPTS,
-            })
+            }
+            if meaning_first and "mnemonic" in needs and not card.get("isGrammar"):
+                card["readingParts"] = kanjidic.with_anchors(
+                    kanjidic.reading_parts(card.get("vocabKanji", ""), card.get("vocabFurigana", "")),
+                    anchors, card.get("vocabKanji", ""))
+            cards.append(card)
         if not cards:
             await self._auto_apply(job, [it.id for it in items])
             return
@@ -437,6 +472,25 @@ class BatchRunner:
             card["kanjiLookup"] = KANJI_LOOKUP_VERSION
             self.store.update_item(item_id, card=json.dumps(card, ensure_ascii=False))
         return cards
+
+    async def anchor_index(self) -> Optional[kanjidic.AnchorIndex]:
+        """Readings of the learner's mature cards (kanjidic.build_anchor_index), built at most
+        every few hours. None when Anki can't be read: the model then picks anchor words itself."""
+        now = asyncio.get_running_loop().time()
+        if self._anchors_at and now - self._anchors_at < ANCHOR_REFRESH:
+            return self._anchors
+        query = ANCHOR_QUERY
+        deck = (self.gemini.config or {}).get("kanjiDeckName") if hasattr(self.gemini, "config") else None
+        if deck:
+            query += f' -"deck:{deck}"'
+        try:
+            pairs = await asyncio.to_thread(self.anki.vocab_readings, query)
+            self._anchors = kanjidic.build_anchor_index(pairs)
+            self._anchors_at = now
+        except Exception as e:
+            logger.warning(f"Couldn't read known words for reading anchors: {e}")
+            self._anchors_at = now - ANCHOR_REFRESH + 300  # try again in 5 minutes
+        return self._anchors
 
     def _count_request(self, job_id: int) -> None:
         current = self.store.job(job_id)
@@ -518,7 +572,8 @@ class BatchRunner:
             if n["noteId"] in busy:
                 continue
             needs = needed_parts(job.mode, n.get("tags", []), settings.get("skipDone", True),
-                                 n.get("notes", ""), settings.get("replaceMnemonic", False))
+                                 n.get("notes", ""), settings.get("replaceMnemonic", False),
+                                 settings.get("mnemonicStyle"))
             if not needs:
                 continue
             n["needs"] = needs
@@ -561,12 +616,15 @@ def apply_items(store: BatchStore, anki, item_ids: List[int], edits: Optional[Di
     its audio. Returns (applied ids, error messages); an item that fails stays as it was."""
     applied, errors = [], []
     replace_by_job: Dict[int, bool] = {}
+    tag_by_job: Dict[int, str] = {}
     for item_id in item_ids:
         item = store.item(item_id)
         if item is None or item.status not in ("ready", "pending", "failed"):
             continue
         if item.job_id not in replace_by_job:
-            replace_by_job[item.job_id] = replaces_mnemonic(store.job(item.job_id))
+            job = store.job(item.job_id)
+            replace_by_job[item.job_id] = replaces_mnemonic(job)
+            tag_by_job[item.job_id] = mnemonic_tag(job_style(job))
         mnemonic = item.mnemonic
         sentence = json.loads(item.sentence) if item.sentence else None
         if edits:
@@ -588,7 +646,11 @@ def apply_items(store: BatchStore, anki, item_ids: List[int], edits: Optional[Di
             if not values:
                 raise ValueError("Nothing to write: this card has no generated mnemonic or sentence.")
             anki.update_note_by_role(item.note_id, values)
-            anki.add_note_tags(item.note_id, " ".join(PART_TAGS[p] for p in parts))
+            if "mnemonic" in parts and replace_by_job[item.job_id]:
+                # The old mnemonic is gone, so is its format's tag
+                anki.remove_note_tags(item.note_id, f"{PART_TAGS['mnemonic']} {MNEMONIC_V2_TAG}")
+            tags = {"mnemonic": tag_by_job[item.job_id], "sentence": PART_TAGS["sentence"]}
+            anki.add_note_tags(item.note_id, " ".join(tags[p] for p in parts))
         except Exception as e:
             errors.append(f"{item.vocab}: {e}")
             continue
@@ -620,6 +682,7 @@ def describe_job(job: BatchJob, counts: Dict[str, int]) -> Dict[str, Any]:
         "counts": counts,
         "total": total,
         "settings": {k: settings.get(k) for k in ("jlptLevel", "mnemonicStyle", "personas", "skipDone", "replaceMnemonic")},
+        "mnemonicTag": mnemonic_tag(settings.get("mnemonicStyle")) if "mnemonic" in MODES.get(job.mode, ()) else None,
     }
 
 

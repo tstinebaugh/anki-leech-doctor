@@ -1,8 +1,32 @@
 # Bundled data sources
 
 The application code in this repository is MIT licensed (see `LICENSE`).
-The two kanji datasets below come from third parties and keep their own licenses.
+The kanji datasets below come from third parties and keep their own licenses.
 The conversion steps are listed so the files can be reproduced.
+
+## `kanjidic_data.json`
+
+English meanings, on- and kun-readings, frequency rank and school grade for 12,633 kanji, used
+by meaning-first mnemonics: a meaning for kanji that aren't in the learner's RTK deck, and
+splitting a word's reading over its kanji (`kanjidic.py`).
+
+- **Source:** KANJIDIC2 (`kanjidic2.xml.gz`), database version 2026-340 (created 2026-12-06),
+  from the [KANJIDIC Project](https://www.edrdg.org/wiki/index.php/KANJIDIC_Project).
+- **Copyright:** James William Breen and the
+  [Electronic Dictionary Research and Development Group](https://www.edrdg.org/) (EDRDG).
+- **License:** **Creative Commons Attribution-ShareAlike 4.0 (CC BY-SA 4.0)**, under the
+  EDRDG's [licence statement](https://www.edrdg.org/edrdg/licence.html). `kanjidic_data.json`
+  is an adaptation of KANJIDIC2 and is distributed under the same licence. The share-alike
+  condition covers this data file only. The application code that reads it stays MIT.
+- **Not included:** the SKIP codes and every other field. The SKIP codes have their own
+  non-commercial licence.
+- **Conversion:** [`scripts/build_kanjidic.py`](scripts/build_kanjidic.py) rebuilds the file:
+  - keeps each kanji's English meanings (entries without `m_lang`), `ja_on` and `ja_kun` readings, `freq` and `grade`;
+  - keeps only kanji that have at least one of those;
+  - writes the KANJIDIC2 version and this notice into the file's `source` key.
+- **Updates:** the licence asks software that bundles the data to have a way to keep it
+  current. Run `python scripts/build_kanjidic.py` (it downloads the current file) and commit
+  the result.
 
 ## `kanji_ids_data.json`
 

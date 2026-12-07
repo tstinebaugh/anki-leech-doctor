@@ -68,6 +68,8 @@ def system_instruction(
         ]
     if "mnemonic" in parts and _uses_rtk_sections(style):
         sections += ["", worked_examples()]
+    elif "mnemonic" in parts and mnemonic_prompt.is_meaning_first(style):
+        sections += ["", meaning_first_examples()]
     sections += [
         "",
         "# REPLY FORMAT",
@@ -152,13 +154,77 @@ def worked_examples() -> str:
     ])
 
 
+# The meaning-first format's examples: one word whose readings are regular (anchored to known
+# words, with their sound changes), one whose reading is special to the word. Neither is in
+# the benchmark's card sets.
+_MEANING_FIRST_CARDS = [
+    {"id": 903, "needs": ["mnemonic"], "word": "出発", "reading": "出発[しゅっぱつ]", "meaning": "departure",
+     "kanji": [{"kanji": "出", "keyword": "exit",
+                "story": "Two mountains stacked on top of each other: to exit the valley you climb over both.",
+                "components": [{"part": "?"}, {"part": "?"}]},
+               {"kanji": "発", "keyword": "discharge",
+                "components": [{"part": "癶", "meaning": "teepee"}, {"part": "一", "keyword": "one"}, {"part": "?"}]}],
+     "reading_parts": [
+         {"kanji": "出", "reading": "しゅっ", "type": "on", "from": "しゅつ", "change": "small っ",
+          "known_words": ["出席 (しゅっせき)", "出張 (しゅっちょう)"]},
+         {"kanji": "発", "reading": "ぱつ", "type": "on", "from": "はつ", "change": "p-sound",
+          "known_words": ["発音 (はつおん)"]}]},
+    {"id": 904, "needs": ["mnemonic"], "word": "今朝", "reading": "今朝[けさ]", "meaning": "this morning",
+     "kanji": [{"kanji": "今", "keyword": "now", "story": "A person under a roof holding up one finger: wait, now!",
+                "components": [{"part": "人", "keyword": "person"}, {"part": "一", "keyword": "one"}, {"part": "?"}]},
+               {"kanji": "朝", "keyword": "morning",
+                "story": "The sun rises through the mist while the moon is still in the sky: morning.",
+                "components": [{"part": "?"}, {"part": "月", "keyword": "month"}]}],
+     "reading_parts": [{"kanji": "今朝", "reading": "けさ", "type": "special"}]},
+]
+_MEANING_FIRST_REPLY = [
+    {"id": 903, "mnemonic": (
+        "### 🧩 Meaning\n出 (exit) + 発 (discharge) → exit with a bang → departure\n\n"
+        "### 🔑 Kanji\n- 出 **exit**: climb over the two stacked mountains to exit the valley\n"
+        "- 発 **discharge**: a slingshot under the 癶 (teepee) fires 一 (one) shot\n\n"
+        "### 🎬 Scene\nYou 出 (exit) the station gate as the starter's pistol lets off its 発 (discharge) behind "
+        "you, and the whole platform surges after you: departure.\n\n"
+        "### 🔊 Reading\n- 出 しゅっ: on (しゅつ, cut short before ぱ), as in 出席 (しゅっせき)\n"
+        "- 発 ぱつ: on (はつ, turned to p after っ), as in 発音 (はつおん)")},
+    {"id": 904, "mnemonic": (
+        "### 🧩 Meaning\n今 (now) + 朝 (morning) → the morning that is now → this morning\n\n"
+        "### 🔑 Kanji\n- 今 **now**: a person under a roof holds up one finger: now!\n"
+        "- 朝 **morning**: the sun climbs through mist while the moon is still up\n\n"
+        "### 🎬 Scene\nThe 朝 (morning) moon is still fading when your alarm shouts 今 (now!): it's happening "
+        "this very morning.\n\n"
+        "### 🔊 Reading\n- 今朝 けさ: special to this word: \"Kay saw\" (けさ) the moon fade this morning")},
+]
+_MEANING_FIRST_CHECKLIST = """# BEFORE YOU REPLY, check every card and fix any that fails:
+1. The sections 🧩 Meaning, 🔑 Kanji, 🎬 Scene and 🔊 Reading are there, in that order, with those exact headings.
+2. The Meaning line names every kanji of the word with its exact keyword (or its meaning plus * when it has no keyword), then shows the step to the word's meaning.
+3. One 🔑 bullet per kanji, the cue at most 12 words, built on the learner's story when there is one.
+4. One 🔊 bullet per `reading_parts` entry, with the same split and type. "on" parts: one anchor word with the same kanji and reading (the first of `known_words` when listed), no sound-alike. "special" parts: an English sound-alike of real words, then the kana.
+5. The Scene is 15-35 words and its last words state the word's meaning.
+6. No "?" and no character for unnamed parts; kanji only from the card, its components, confusables and the anchor words."""
+
+
+def meaning_first_examples() -> str:
+    return "\n".join([
+        "# WORKED EXAMPLES (illustrations only: never reuse their scenes, cues or sound-alikes)",
+        "Input:",
+        json.dumps(_MEANING_FIRST_CARDS, ensure_ascii=False, indent=1),
+        "Reply:",
+        json.dumps(_MEANING_FIRST_REPLY, ensure_ascii=False, indent=1),
+        "Note how: the Meaning line is built from the keywords; 出's cue compresses the learner's own story instead of "
+        "using its unnamed parts; 発 has no story, so its cue uses its components; the on-readings are anchored to the "
+        "first known word and their sound changes are named; only the special reading けさ gets a sound-alike.",
+        "",
+        _MEANING_FIRST_CHECKLIST,
+    ])
+
+
 def card_payload(card: Dict[str, Any]) -> Dict[str, Any]:
     """What the model sees for one card: the card screen's card details (mnemonic_prompt),
     plus what batch requests need: the id, the parts to write and the current sentence."""
     shared = mnemonic_prompt.card_payload(card)
     out: Dict[str, Any] = {"id": card["id"], "needs": list(card["needs"]), **shared}
     if "mnemonic" not in card["needs"]:
-        for key in ("kanji", "existing_notes", "confusables"):  # only matter for mnemonics
+        for key in ("kanji", "existing_notes", "confusables", "reading_parts"):  # only matter for mnemonics
             out.pop(key, None)
     if "sentence" in card["needs"] and card.get("sentKanji"):
         out["current_sentence"] = _plain(card["sentKanji"])[:200]
