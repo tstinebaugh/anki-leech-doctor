@@ -43,6 +43,13 @@ const FILTER_CLAUSE = {
   leech_active: "tag:leech -is:suspended",
   leech_suspended: "tag:leech is:suspended",
   all: "",
+  // Notes with a mnemonic from before the meaning-first format: tagged, or saved from the card screen untagged
+  upgrade_v2: '-tag:ai::mnemonic::v2 (tag:ai::mnemonic OR tag:ai-mnemonic-reviewed OR "notes:*TL;DR*" OR "notes:*Synthesis*")',
+};
+
+const STYLE_LABEL = {
+  meaning: "🧩 meaning-first (v2)", playful: "🤪 playful", historical: "🏛️ historical",
+  cinematic: "🎬 cinematic", minimalist: "🧘 minimalist",
 };
 
 const $b = (id) => document.getElementById(id);
@@ -245,7 +252,7 @@ function renderBatchJobs() {
         <code class="batch-job-query">${escapeHtml(job.query)}</code>
         ${jobProgressHtml(job)}
         <p class="batch-job-counts">${counts}</p>
-        <p class="batch-job-meta">${escapeHtml(MODE_LABEL[job.mode] || job.mode)} · ${job.applyMode === "auto" ? "writes automatically" : "review first"}${job.settings && job.settings.replaceMnemonic ? " · replaces old mnemonics" : ""} · ${job.chunkSize}/request · ${job.requests} requests</p>
+        <p class="batch-job-meta">${escapeHtml(MODE_LABEL[job.mode] || job.mode)} · ${job.applyMode === "auto" ? "writes automatically" : "review first"}${job.mnemonicTag && job.settings ? ` · ${escapeHtml(STYLE_LABEL[job.settings.mnemonicStyle] || job.settings.mnemonicStyle || "")}` : ""}${job.settings && job.settings.replaceMnemonic ? " · replaces old mnemonics" : ""} · ${job.chunkSize}/request · ${job.requests} requests</p>
         ${jobNoteHtml(job)}
         <div class="batch-job-actions">${buttons}</div>
       </article>`;
@@ -534,8 +541,9 @@ function openBatchNewModal() {
   $b("batch-jlpt").value = ["N5", "N4", "N3", "N2", "N1"].includes(level) ? level : "general";
   const personas = state.activePersonas || [];
   $b("batch-persona-summary").textContent = personas.length
-    ? `Sentences use your ${personas.length} active personas (${personas.map((p) => p.split(",")[0].trim()).join(", ")}); mnemonics use your "${state.mnemonicStyle}" style. Change them on the card screen before starting.`
+    ? `Sentences use your ${personas.length} active personas (${personas.map((p) => p.split(",")[0].trim()).join(", ")}). Change them on the card screen before starting.`
     : "";
+  $b("batch-style").value = STYLE_LABEL[state.mnemonicStyle] ? state.mnemonicStyle : "meaning";
   buildBatchQuery({ target: deckSelect });
   $b("batch-new-modal").classList.remove("hidden");
   deckSelect.focus();
@@ -582,7 +590,7 @@ async function submitBatchJob(e) {
     replaceMnemonic: $b("batch-replace-mnemonic").checked,
     personas: state.activePersonas,
     jlptLevel: $b("batch-jlpt").value,
-    mnemonicStyle: state.mnemonicStyle,
+    mnemonicStyle: $b("batch-style").value,
   };
   button.disabled = true;
   try {
@@ -623,7 +631,16 @@ function initBatch() {
   $b("btn-batch-count").addEventListener("click", countBatchCards);
   $b("batch-new-form").addEventListener("submit", submitBatchJob);
   $b("batch-deck").addEventListener("change", buildBatchQuery);
-  $b("batch-filter").addEventListener("change", buildBatchQuery);
+  $b("batch-filter").addEventListener("change", (e) => {
+    buildBatchQuery(e);
+    if ($b("batch-filter").value === "upgrade_v2") {
+      // Upgrading means: meaning-first mnemonics that replace the old ones, nothing else
+      $b("batch-style").value = "meaning";
+      $b("batch-replace-mnemonic").checked = true;
+      const mode = document.querySelector('input[name="batch-mode"][value="mnemonic"]');
+      if (mode) mode.checked = true;
+    }
+  });
   $b("batch-budget-input").addEventListener("input", () => $b("btn-batch-budget-save").classList.remove("hidden"));
   $b("batch-budget-input").addEventListener("keydown", (e) => { if (e.key === "Enter") saveBatchBudget(); });
   $b("btn-batch-budget-save").addEventListener("click", saveBatchBudget);

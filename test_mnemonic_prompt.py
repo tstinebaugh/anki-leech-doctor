@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import batch_prompts
+import kanjidic
 import mnemonic_prompt
 from gemini_client import GeminiClient
 
@@ -240,3 +241,87 @@ def test_a_copied_placeholder_is_removed_but_real_questions_stay():
     tidy = mnemonic_prompt.tidy_mnemonic
     assert tidy("A bath for your ? (snare) and a sharp sword (?) here.", {}) == "A bath for your snare and a sharp sword here."
     assert tidy('You ask "full, sat, oh?" (ふるさと). Really? (本当)', {}) == 'You ask "full, sat, oh?" (ふるさと). Really? (本当)'
+
+
+# ---- meaning-first ("v2") --------------------------------------------------------------------
+
+V2 = ("### 🧩 Meaning\n結 (tie) + 構 (posture) → tied into shape → fine; quite\n\n"
+      "### 🔑 Kanji\n- 結 **tie**: Spider-Man ties the wedding car\n- 構 **posture**: a tree with good posture\n\n"
+      "### 🎬 Scene\nYou 結 (tie) your 構 (posture) straight and the host beams: quite fine.\n\n"
+      "### 🔊 Reading\n- 結 けっ: on (けつ, cut short), as in 結婚 (けっこん)\n- 構 こう: on, as in 構造 (こうぞう)")
+
+
+def _v2_payload(word="結構", furigana="結構[けっこう]"):
+    return mnemonic_prompt.card_payload({"vocabKanji": word, "vocabFurigana": furigana, "vocabDef": "fine",
+                                         "kanji": {}, "readingParts": kanjidic.reading_parts(word, furigana)})
+
+
+def test_kanji_outside_the_rtk_deck_get_their_dictionary_meaning():
+    payload = mnemonic_prompt.card_payload({"vocabKanji": "睫毛", "kanji": {"毛": {"found": True, "keyword": "fur"}}})
+    assert payload["kanji"][0] == {"kanji": "睫", "meaning": "eyelashes", "components": [{"part": "目"}, {"part": "?"}]}
+    assert payload["kanji"][1]["keyword"] == "fur" and "meaning" not in payload["kanji"][1]  # the learner's word wins
+
+
+def test_meaning_first_has_its_own_rules_and_sections():
+    assert mnemonic_prompt.is_meaning_first("meaning") and not mnemonic_prompt.is_meaning_first("playful")
+    rules = mnemonic_prompt.rules("meaning", "dry", "an engineer")
+    for heading in mnemonic_prompt.MEANING_FIRST_SECTIONS:
+        assert f"### {heading}" in rules
+    assert "TL;DR Hook\n[" not in rules.split("## Grammar cards")[0]  # vocab cards: no hook
+    assert "### 🔧 Formation Cue" in rules  # grammar cards keep their sections
+    # Reading parts reach the model only when the caller worked them out
+    assert "reading_parts" not in mnemonic_prompt.card_payload({"vocabKanji": "結構", "kanji": {}})
+    assert _v2_payload()["reading_parts"][0]["reading"] == "けっ"
+
+
+def test_meaning_first_check():
+    payload = _v2_payload()
+    assert mnemonic_prompt.check_mnemonic(V2, payload, "meaning") == []
+    # Anchor words may use kanji the card didn't give; the rest of the mnemonic may not
+    assert any("didn't give (婚)" in p for p in mnemonic_prompt.check_mnemonic(
+        V2.replace("Spider-Man", "結婚 Spider-Man"), payload, "meaning"))
+    missing = mnemonic_prompt.check_mnemonic(V2.split("### 🎬 Scene")[0], payload, "meaning")
+    assert missing == ["Missing or empty section(s): Scene, Reading."]
+
+
+@pytest.mark.parametrize("anchor, problem", [
+    ("留学 (りゅうがく)", "reads 留 as りゅう"),        # another reading of the same kanji
+    ("お留守 (おるす)", "this card's own word"),          # the word itself
+])
+def test_meaning_first_check_rejects_bad_anchors(anchor, problem):
+    payload = _v2_payload("留守", "留守[るす]")
+    text = ("### 🧩 Meaning\n留 (detain) + 守 (guard) → away\n\n### 🔑 Kanji\n- 留 **detain**: x\n- 守 **guard**: y\n\n"
+            "### 🎬 Scene\nYou 留 (detain) the 守 (guard): away from home.\n\n"
+            f"### 🔊 Reading\n- 留 る: on, as in {anchor}\n- 守 す: on, rare reading, mostly in this word")
+    assert any(problem in p for p in mnemonic_prompt.check_mnemonic(text, payload, "meaning"))
+
+
+def test_meaning_first_check_rejects_syllable_sound_alikes():
+    payload = _v2_payload("今朝", "今朝[けさ]")
+    text = ("### 🧩 Meaning\n今 (now) + 朝 (morning) → this morning\n\n### 🔑 Kanji\n- 今 **now**: x\n- 朝 **morning**: y\n\n"
+            "### 🎬 Scene\nThe 朝 (morning) is 今 (now): this morning.\n\n### 🔊 Reading\n- 今朝 けさ: special: \"{}\" (けさ)")
+    assert mnemonic_prompt.check_mnemonic(text.replace("{}", "Kay saw"), payload, "meaning") == []
+    assert any("syllables" in p for p in mnemonic_prompt.check_mnemonic(text.replace("{}", "keh-sah"), payload, "meaning"))
+
+
+def test_meaning_first_mnemonics_are_recognised_in_saved_notes():
+    notes = "<p>My note</p><hr><h3>🧩 Meaning</h3><p>結 (tie) + 構 (posture)</p>"
+    assert mnemonic_prompt.split_saved_mnemonics(notes) == ("<p>My note</p>", "<hr><h3>🧩 Meaning</h3><p>結 (tie) + 構 (posture)</p>")
+    assert mnemonic_prompt.has_meaning_first(notes)
+    assert not mnemonic_prompt.has_meaning_first("<h3>🎯 TL;DR Hook</h3><p>Hook</p>")
+    assert not mnemonic_prompt.has_meaning_first("<p>Meaning: my own note</p>")
+
+
+@pytest.mark.anyio
+async def test_card_screen_meaning_first_sends_the_reading_split():
+    client = GeminiClient()
+    client.config["apiKey"] = "fake-api-key"
+    resp = MagicMock(status_code=200)
+    resp.json.return_value = {"candidates": [{"content": {"parts": [{"text": V2}]}}]}
+    with patch("httpx.AsyncClient.post", return_value=resp) as post:
+        result = await client.generate_mnemonic("結構", "結構[けっこう]", "fine", {}, mnemonic_style="meaning")
+    payload = post.call_args.kwargs["json"]
+    assert "### 🧩 Meaning" in payload["systemInstruction"]["parts"][0]["text"]
+    sent = json.loads(payload["contents"][0]["parts"][0]["text"].split("\n", 1)[1].rsplit("\n\n", 1)[0])
+    assert [p["reading"] for p in sent["reading_parts"]] == ["けっ", "こう"]
+    assert post.call_count == 1 and result["mnemonic"] == V2

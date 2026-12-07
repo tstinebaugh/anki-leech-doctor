@@ -30,13 +30,14 @@ Most learners either:
 - Automatically calibrates the AI's grammar complexity, vocabulary ceiling, and Sensei diagnostic feedback.
 
 ### 2. ✨ Multi-Persona Mnemonic Synthesis
-Choose from 4 distinct mnemonic generation modes:
+Choose from 5 mnemonic generation modes:
+- **🧩 Meaning-first (v2)**: built for the usual weak point, remembering what each kanji means. The word's meaning is built from your RTK keywords (結 (tie) + 構 (posture) → well put together → "fine; quite"), each kanji gets a short cue from your own RTK story, one short scene ties them together, and each kanji's reading is tied to a word you already know (けっ as in 結婚). An English sound-alike appears only where nothing else predicts the reading (今朝 けさ). The reading split comes from a dictionary, not the model. Kanji that aren't in your RTK deck get their KANJIDIC2 meaning. Tagged `ai::mnemonic::v2`. See [docs/design/0006-meaning-first-mnemonics.md](docs/design/0006-meaning-first-mnemonics.md).
 - **🤪 Playful & Absurd**: High-energy humor, vivid modern scenarios, pop culture, and phonetic sound-alike reading puns (e.g. *aite* $\to$ *"Ah, I TIE!"*).
 - **🏛️ Historical & Etymological**: Authentic kanji history, ancient pictographic roots, and radical derivations.
 - **🎬 Cinematic**: High-intensity, sensory-rich dramatic storytelling.
 - **🧘 Minimalist**: Ultra-condensed rapid flashcard links.
 
-Every mode follows the same rules, on the card screen and in batch jobs alike (`mnemonic_prompt.py`): the story is built from each kanji's real components (from the bundled IDS decomposition data) using your RTK keywords for them, the parts act on each other in one scene that ends on the meaning, and an English sound-alike of the reading happens inside that scene. The research behind these rules is in [docs/design/0005-mnemonic-prompt.md](docs/design/0005-mnemonic-prompt.md).
+The other four modes follow the same rules, on the card screen and in batch jobs alike (`mnemonic_prompt.py`): the story is built from each kanji's real components (from the bundled IDS decomposition data) using your RTK keywords for them, the parts act on each other in one scene that ends on the meaning, and an English sound-alike of the reading happens inside that scene. The research behind these rules is in [docs/design/0005-mnemonic-prompt.md](docs/design/0005-mnemonic-prompt.md).
 
 ### 3. 🀄 Universal Kanji & RTK Strategy
 - **Hybrid Mode**: Seamlessly pulls your personal stories and keywords from your Anki Kanji deck (e.g., *01 NihongoShark.com: Kanji* or *RTK*). If a kanji isn't in your deck (e.g. `嬉`), its components still come from the bundled IDS data (嬉 = 女 + 喜), so the AI builds on the real parts instead of guessing them.
@@ -81,7 +82,8 @@ Every mode follows the same rules, on the card screen and in batch jobs alike (`
 - **Several cards per Gemini request** (8 by default, up to 20). The free tier limits requests per day, not cards, so this gets far more out of the daily quota than one request per mnemonic and per sentence.
 - **Runs in the background** inside the server and survives restarts. When the quota runs out it waits for the reset (midnight Pacific) and carries on by itself. A **daily batch budget** (300 requests by default) leaves the rest of the quota for the buttons in the app.
 - **Review first or write automatically**: review each card's mnemonic and sentence (edit, regenerate or skip it) and write them one by one or all at once, or let the job write them to Anki as they arrive. Mnemonics are added to the card's notes; the new sentence replaces the old one and clears its audio.
-- **Never twice**: written notes are tagged `ai::mnemonic` / `ai::sentence`, and new jobs skip what's already done. A card whose sentence fails the furigana and bold checks goes back in the queue with what was wrong, and only the missing part is asked for again. See [`docs/design/0004-batch-jobs.md`](docs/design/0004-batch-jobs.md).
+- **Never twice**: written notes are tagged `ai::mnemonic` / `ai::sentence` (meaning-first mnemonics `ai::mnemonic::v2`), and new jobs skip what's already done.
+- **Upgrading old mnemonics**: pick *🧩 Has an older mnemonic* as the cards to do. The job writes meaning-first mnemonics in place of the old ones, keeps your own notes above them, and skips notes that already have a meaning-first mnemonic. A card whose sentence fails the furigana and bold checks goes back in the queue with what was wrong, and only the missing part is asked for again. See [`docs/design/0004-batch-jobs.md`](docs/design/0004-batch-jobs.md).
 
 ---
 
@@ -273,7 +275,7 @@ All settings are stored locally in `config.json` (git-ignored). Only the keys yo
 | `jlptLevel` | `string` | Target level calibration (`N5`, `N4`, `N3`, `N2`, `N1`, `General`). |
 | `kanjiDeckName` | `string` | Deck with your kanji stories (RTK, NihongoShark, ...). Empty = search any deck named `*Kanji*`. |
 | `kanjiStrategy` | `string` | `hybrid` (deck stories, AI decomposition when missing) or `ai_only` (no kanji deck needed). |
-| `mnemonicStyle` | `string` | Default style: `playful`, `historical`, `cinematic`, `minimalist`. |
+| `mnemonicStyle` | `string` | Default style: `meaning` (meaning-first, v2), `playful`, `historical`, `cinematic`, `minimalist`. |
 | `mnemonicTone` | `string` | Extra tone guidance added to mnemonic prompts. |
 | `targetMiningDeck` | `string` | Deck for mined vocabulary (created if missing). |
 | `grammarDeckBase` | `string` | Parent deck for mined grammar; cards go to `<base>::N5` … `<base>::N1`. |
@@ -352,4 +354,4 @@ Contributions are warmly welcomed! Please check out [CONTRIBUTING.md](CONTRIBUTI
 
 The code is distributed under the **MIT License**. See [`LICENSE`](LICENSE).
 
-The bundled kanji datasets come from third parties and keep their own licenses. See [`DATA_SOURCES.md`](DATA_SOURCES.md).
+The bundled kanji datasets come from third parties and keep their own licenses. See [`DATA_SOURCES.md`](DATA_SOURCES.md). `kanjidic_data.json` is an extract of KANJIDIC2 by the [Electronic Dictionary Research and Development Group](https://www.edrdg.org/), used under its [licence](https://www.edrdg.org/edrdg/licence.html) (CC BY-SA 4.0). The extract keeps that licence; the code stays MIT.

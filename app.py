@@ -22,6 +22,7 @@ from pydantic import BaseModel
 
 from anki_client import AnkiClient, JLPT_LEVELS, grammar_deck_name, normalize_jlpt_level
 import batch_jobs
+import kanjidic
 from db import get_database
 from config_defaults import DEFAULT_CONFIG
 import mnemonic_prompt
@@ -526,6 +527,11 @@ async def generate_mnemonic(req: MnemonicRequest):
             except Exception:
                 confusables = []
 
+        reading_parts = None
+        if mnemonic_prompt.is_meaning_first(req.mnemonicStyle or gemini.mnemonic_style) and req.cardType != "grammar":
+            # Readings anchored to the learner's mature cards, the same index batch jobs use
+            reading_parts = kanjidic.with_anchors(kanjidic.reading_parts(req.vocabKanji, req.vocabFurigana),
+                                                  await batch_runner.anchor_index(), req.vocabKanji)
         res = await gemini.generate_mnemonic(
             vocab_kanji=req.vocabKanji,
             vocab_furigana=req.vocabFurigana,
@@ -537,7 +543,8 @@ async def generate_mnemonic(req: MnemonicRequest):
             mnemonic_style=req.mnemonicStyle,
             tone=req.tone,
             confusable_cards=confusables,
-            card_type=req.cardType or "vocab"
+            card_type=req.cardType or "vocab",
+            reading_parts=reading_parts,
         )
         return res
     except Exception as e:
@@ -594,6 +601,9 @@ async def save_notes(req: SaveNotesRequest):
     try:
         formatted = format_notes_for_anki(req.notes)
         await asyncio.to_thread(anki.update_note_by_role, req.noteId, {"notes": formatted})
+        if mnemonic_prompt.has_meaning_first(formatted):
+            # Tagged like batch jobs tag it, so meaning-first notes can be found and compared
+            await asyncio.to_thread(anki.add_note_tags, req.noteId, batch_jobs.MNEMONIC_V2_TAG)
         return {"success": True, "notes": formatted, "message": "Card notes updated in Anki"}
     except Exception as e:
         raise http_error(e)

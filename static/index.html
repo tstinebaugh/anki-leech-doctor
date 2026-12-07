@@ -282,6 +282,7 @@
             <div class="mnemonic-style-bar">
               <span class="style-bar-label">Mnemonic Mode:</span>
               <div class="style-button-group" id="mnemonic-style-group">
+                <button type="button" class="btn-style-pill" data-style="meaning" title="Meaning-first (v2): the word built from your kanji keywords, a cue per kanji from your RTK stories, one short scene, readings tied to words you know. Tagged ai::mnemonic::v2">🧩 Meaning-first</button>
                 <button type="button" class="btn-style-pill active" data-style="playful" title="Witty, absurd humor, pop culture & phonetic reading puns">🤪 Playful</button>
                 <button type="button" class="btn-style-pill" data-style="historical" title="Authentic kanji history, ancient pictographic roots, and radical etymology">🏛️ Historical / Etymology</button>
                 <button type="button" class="btn-style-pill" data-style="cinematic" title="High-stakes, sensory-rich dramatic scenes">🎬 Cinematic</button>
@@ -736,11 +737,13 @@
           <div class="form-group">
             <label for="setting-mnemonic-style">Default Mnemonic Style</label>
             <select id="setting-mnemonic-style" class="select-dropdown">
+              <option value="meaning">🧩 Meaning-first, v2 (Kanji meanings and your RTK stories first; readings tied to words you know)</option>
               <option value="playful">🤪 Playful & Absurd (Witty humor, pop culture, phonetic puns)</option>
               <option value="historical">🏛️ Historical & Etymological (Ancient pictographs & radical origins)</option>
               <option value="cinematic">🎬 Cinematic (High-intensity sensory scenes)</option>
               <option value="minimalist">🧘 Minimalist (Ultra-condensed rapid links)</option>
             </select>
+            <small class="form-help">Meaning-first uses kanji meanings and readings from <a href="https://www.edrdg.org/wiki/index.php/KANJIDIC_Project" target="_blank" rel="noopener">KANJIDIC2</a> by the Electronic Dictionary Research and Development Group, under its <a href="https://www.edrdg.org/edrdg/licence.html" target="_blank" rel="noopener">licence</a> (CC BY-SA 4.0).</small>
           </div>
 
           <div class="form-group">
@@ -946,6 +949,7 @@
               <option value="leech_active">⚡ Tagged leech, not suspended</option>
               <option value="leech_suspended">🔴 Suspended leeches</option>
               <option value="all">📚 Every card</option>
+              <option value="upgrade_v2">🧩 Has an older mnemonic (upgrade to meaning-first)</option>
             </select>
           </div>
         </div>
@@ -970,13 +974,23 @@
             <label class="batch-pill"><input type="radio" name="batch-apply" value="review" checked> 👀 After I review each card</label>
             <label class="batch-pill"><input type="radio" name="batch-apply" value="auto"> ⚡ Automatically</label>
           </div>
-          <small class="form-help">Mnemonics are added to the card's notes; the new sentence replaces the old one and clears its audio. Written notes are tagged <code>ai::mnemonic</code> / <code>ai::sentence</code>.</small>
+          <small class="form-help">Mnemonics are added to the card's notes; the new sentence replaces the old one and clears its audio. Written notes are tagged <code>ai::mnemonic</code> (meaning-first: <code>ai::mnemonic::v2</code>) / <code>ai::sentence</code>.</small>
         </div>
 
         <div class="batch-form-row">
           <div class="form-group">
             <label for="batch-chunk">Cards per request</label>
             <input type="number" id="batch-chunk" class="input-text" min="1" max="20" value="8">
+          </div>
+          <div class="form-group">
+            <label for="batch-style">Mnemonic style</label>
+            <select id="batch-style" class="select-dropdown">
+              <option value="meaning">🧩 Meaning-first (v2)</option>
+              <option value="playful">🤪 Playful</option>
+              <option value="historical">🏛️ Historical</option>
+              <option value="cinematic">🎬 Cinematic</option>
+              <option value="minimalist">🧘 Minimalist</option>
+            </select>
           </div>
           <div class="form-group">
             <label for="batch-jlpt">Sentence level</label>
@@ -991,7 +1005,7 @@
           </div>
         </div>
         <label class="batch-check"><input type="checkbox" id="batch-skip-done" checked> Skip what's already done (notes tagged <code>ai::mnemonic</code> / <code>ai::sentence</code>)</label>
-        <label class="batch-check"><input type="checkbox" id="batch-replace-mnemonic"> Replace the mnemonic already in each note instead of adding below it (your own notes before it stay; review mode shows what is replaced)</label>
+        <label class="batch-check"><input type="checkbox" id="batch-replace-mnemonic"> Replace the mnemonic already in each note instead of adding below it (your own notes before it stay; review mode shows what is replaced). With this on, notes are redone unless their mnemonic is already in the chosen style's format.</label>
         <p class="form-help" id="batch-persona-summary"></p>
         <p class="batch-estimate" id="batch-estimate" aria-live="polite"></p>
 
@@ -1007,8 +1021,8 @@
   <!-- TOAST NOTIFICATION CONTAINER -->
   <div id="toast-container" class="toast-container"></div>
 
-  <script src="/static/app.js?v=20261205_v1"></script>
-  <script src="/static/batch.js?v=20261205_v1"></script>
+  <script src="/static/app.js?v=20261207_v1"></script>
+  <script src="/static/batch.js?v=20261207_v1"></script>
 </body>
 </html>
 
