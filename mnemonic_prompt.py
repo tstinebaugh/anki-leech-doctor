@@ -403,7 +403,8 @@ def check_mnemonic(text: str, payload: Dict[str, Any], style: str) -> List[str]:
     if meaning_first:
         # Anchor words in the reading section may be any word; they are checked against the dictionary instead
         reading = "\n".join(body for heading, body in sections if "Reading" in heading)
-        problems += _anchor_problems(reading, payload) + _sound_alike_problems(reading)
+        problems += (_anchor_problems(reading, payload) + _rare_reading_problems(reading, payload)
+                     + _sound_alike_problems(reading))
         text = "".join(block for block in re.split(r"(?m)^(?=#{2,4} )", text)
                        if not (block.startswith("#") and "Reading" in block.split("\n", 1)[0]))
     given = set(_ideographs(json.dumps(payload, ensure_ascii=False)))
@@ -450,6 +451,26 @@ def _anchor_problems(reading_section: str, payload: Dict[str, Any]) -> List[str]
             if got not in expected:
                 problems.append(f"{word} ({reading}) reads {part['kanji']} as {got}, but this word reads it "
                                 f"{'/'.join(sorted(expected))}: anchor with a word that shares the reading.")
+    return problems
+
+
+# A reading-section bullet that calls its reading rare: "- 能 のう: rare reading, mostly in this word"
+_RARE_READING_LINE = re.compile(r"(?m)^\s*[-*]\s*([㐀-鿿豈-﫿々])\s*([ぁ-ゖー]*)[^\n]*?\brare reading")
+COMMON_KANJI_RANK = 2500  # KANJIDIC newspaper-frequency rank; the 2,500 most used kanji
+
+
+def _rare_reading_problems(reading_section: str, payload: Dict[str, Any]) -> List[str]:
+    """A common kanji's main on-reading called "rare" (能 のう, 更 こう). The model says that when
+    the learner knows no word to anchor it with, but those readings come back in many words."""
+    on_parts = {p["kanji"]: p.get("from") or p["reading"] for p in payload.get("reading_parts") or []
+                if p.get("type") == "on" and len(p.get("kanji", "")) == 1}
+    problems = []
+    for k, _ in dict.fromkeys(_RARE_READING_LINE.findall(reading_section or "")):
+        info = kanjidic.entry(k) or {}
+        main = kanjidic.to_hiragana((info.get("on") or [""])[0].strip("-"))
+        if k in on_parts and on_parts[k] == main and info.get("f") and info["f"] <= COMMON_KANJI_RANK:
+            problems.append(f"{k} {main} is {k}'s main on-reading and comes back in many words, so it isn't rare: "
+                            f"anchor it with one common everyday word that reads {k} as {main}.")
     return problems
 
 

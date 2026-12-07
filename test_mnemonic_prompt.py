@@ -325,3 +325,15 @@ async def test_card_screen_meaning_first_sends_the_reading_split():
     sent = json.loads(payload["contents"][0]["parts"][0]["text"].split("\n", 1)[1].rsplit("\n\n", 1)[0])
     assert [p["reading"] for p in sent["reading_parts"]] == ["けっ", "こう"]
     assert post.call_count == 1 and result["mnemonic"] == V2
+
+
+def test_meaning_first_check_rejects_a_common_reading_called_rare():
+    payload = _v2_payload("機能", "機能[きのう]")
+    text = ("### 🧩 Meaning\n機 (mechanism) + 能 (ability) → what a mechanism can do → function\n\n"
+            "### 🔑 Kanji\n- 機 **mechanism**: x\n- 能 **ability**: y\n\n"
+            "### 🎬 Scene\nThe 機 (mechanism) shows its 能 (ability): a function.\n\n"
+            "### 🔊 Reading\n- 機 き: on, as in 機械 (きかい)\n- 能 のう: {}")
+    problems = mnemonic_prompt.check_mnemonic(text.format("rare reading, mostly in this word"), payload, "meaning")
+    assert problems == ["能 のう is 能's main on-reading and comes back in many words, so it isn't rare: "
+                        "anchor it with one common everyday word that reads 能 as のう."]
+    assert mnemonic_prompt.check_mnemonic(text.format("on, as in 能力 (のうりょく)"), payload, "meaning") == []
