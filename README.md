@@ -85,6 +85,11 @@ The other four modes follow the same rules, on the card screen and in batch jobs
 - **Never twice**: written notes are tagged `ai::mnemonic` / `ai::sentence` (meaning-first mnemonics `ai::mnemonic::v2`), and new jobs skip what's already done.
 - **Upgrading old mnemonics**: pick *🧩 Has an older mnemonic* as the cards to do. The job writes meaning-first mnemonics in place of the old ones, keeps your own notes above them, and skips notes that already have a meaning-first mnemonic. A card whose sentence fails the furigana and bold checks goes back in the queue with what was wrong, and only the missing part is asked for again. See [`docs/design/0004-batch-jobs.md`](docs/design/0004-batch-jobs.md).
 
+### 11. 👯 Duplicate Finder
+- **Before you start a deck**: open **👯 Duplicates** in the navbar to see its words that you already have elsewhere, with both cards side by side. Decks you haven't started are picked by default; tick others to compare any decks.
+- **Sorted, not just matched**: *Same word*, *Check the meaning* (破る "to tear" / "to defeat") and *Different reading* (弾く ひく / はじく), so a card that teaches something new isn't lost.
+- **Nothing is deleted**: *Suspend extra* tags the note `dup::suspended`, and *Restore* brings it back. *Keep both* tags it `dup::keep` and stops offering it. No Gemini requests are used. See [`docs/design/0007-duplicate-finder.md`](docs/design/0007-duplicate-finder.md).
+
 ---
 
 ## ⌨️ Keyboard Shortcuts
@@ -118,6 +123,7 @@ flowchart TD
     subgraph Backend["⚡ FastAPI Backend (:8766)"]
         App["app.py (REST API)"]
         AnkiClient["anki_client.py (Anki RPC)"]
+        Duplicates["duplicates.py (duplicate finder)"]
         GeminiClient["gemini_client.py (AI Engine)"]
         CallLog[("db.py: SQLite via SQLAlchemy<br/>call log, cooldowns, quotas")]
         
@@ -145,6 +151,8 @@ flowchart TD
     MiningDeck <--> AnkiConnect
     AnkiConnect <--> AnkiClient
     AnkiClient <--> App
+    Duplicates <--> AnkiClient
+    Duplicates <--> App
     App <--> GeminiClient
     App <--> RAG
     RAG <--> IDSEngine

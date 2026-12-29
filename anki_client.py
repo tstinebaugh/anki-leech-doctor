@@ -588,6 +588,73 @@ class AnkiClient:
             })
         return result
 
+    def notes_for_duplicates(self) -> List[Dict[str, Any]]:
+        """Every note with a word field, in the shape duplicates.scan compares.
+
+        The fields searched are the mining check's, so kanji-story decks stay out."""
+        query = " OR ".join(f'"{field}:_*"' for field in DUPLICATE_SEARCH_FIELDS)
+        note_ids = self.invoke("findNotes", query=query) or []
+        raw: List[Dict[str, Any]] = []
+        for i in range(0, len(note_ids), 1000):
+            raw += [n for n in self.invoke("notesInfo", notes=note_ids[i:i + 1000]) or []
+                    if isinstance(n, dict) and n.get("cards")]
+        if not raw:
+            return []
+        deck_of = {
+            cid: deck
+            for deck, cids in (self.invoke("getDecks", cards=[n["cards"][0] for n in raw]) or {}).items()
+            for cid in cids
+        }
+        new, suspended, mature = (set(ids) for ids in self.find_cards_many(["is:new", "is:suspended", "prop:ivl>=21"]))
+        notes = []
+        for n in raw:
+            fields = {k: v["value"] for k, v in (n.get("fields") or {}).items()}
+            word = next((fields[f] for f in DUPLICATE_SEARCH_FIELDS if fields.get(f)), "")
+            cards, tags = n["cards"], n.get("tags") or []
+            deck = deck_of.get(cards[0], "")
+            notes.append({
+                "noteId": n["noteId"],
+                "deckName": deck,
+                "tags": tags,
+                "isGrammar": "grammar" in (t.lower() for t in tags) or is_grammar_deck(deck),
+                "word": _plain(word),
+                "furigana": pick_field(fields, "vocabFurigana").strip(),
+                "definition": pick_field(fields, "vocabDef").strip(),
+                "sentence": pick_field(fields, "sentKanji").strip(),
+                "sentenceEng": _plain(pick_field(fields, "sentEng")),
+                # A note counts as suspended only when no card of it is left to study
+                "suspended": all(c in suspended for c in cards),
+                "status": "new" if all(c in new for c in cards)
+                          else "mature" if any(c in mature for c in cards) else "learning",
+            })
+        return notes
+
+    def _cards_of(self, note_ids: List[int]) -> List[int]:
+        return self.invoke("findCards", query="nid:" + ",".join(str(int(n)) for n in note_ids)) or []
+
+    def suspend_notes(self, note_ids: List[int], tag: str) -> int:
+        """Suspends every card of the notes; `tag` marks them for unsuspend_notes."""
+        self.invoke("addTags", notes=note_ids, tags=tag)  # first, so a failure can't leave them unmarked
+        self.invoke("suspend", cards=self._cards_of(note_ids))
+        return len(note_ids)
+
+    def unsuspend_notes(self, note_ids: List[int], tag: str) -> int:
+        """Undoes suspend_notes for the notes that still carry `tag`; returns how many did."""
+        ids = ",".join(str(int(n)) for n in note_ids)
+        marked = self.invoke("findNotes", query=f"nid:{ids} tag:{tag}") or []
+        if marked:
+            self.invoke("unsuspend", cards=self._cards_of(marked))
+            self.invoke("removeTags", notes=marked, tags=tag)
+        return len(marked)
+
+    def tag_notes(self, note_ids: List[int], tag: str) -> int:
+        self.invoke("addTags", notes=note_ids, tags=tag)
+        return len(note_ids)
+
+    def untag_notes(self, note_ids: List[int], tag: str) -> int:
+        self.invoke("removeTags", notes=note_ids, tags=tag)
+        return len(note_ids)
+
     def open_in_browser(self, note_id: int) -> None:
         """Opens Anki's card browser on this note."""
         self.invoke("guiBrowse", query=f"nid:{int(note_id)}")
