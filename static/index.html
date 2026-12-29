@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="alternate icon" type="image/x-icon" href="/static/favicon.ico">
   <link rel="apple-touch-icon" href="/static/favicon.svg">
-  <link rel="stylesheet" href="/static/style.css?v=20261205_v1">
+  <link rel="stylesheet" href="/static/style.css?v=20261229_v1">
   <!-- Pinned with integrity hashes: a changed or compromised file won't run -->
   <script src="https://cdn.jsdelivr.net/npm/marked@18.1.3/lib/marked.umd.js" integrity="sha384-tp/syYhgK+FeVVrz2SPmgKX5atVZ8P8hReAvOPUn58M265VNy1IbdmZAY7Jmd0gF" crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/dompurify@3.4.17/dist/purify.min.js" integrity="sha384-P0JNneQf81HOl9VwNXK76cQ9VMD6Nfsnepxb0cCOg8+UzEdzgPHAPV4wVQrvYQSx" crossorigin="anonymous"></script>
@@ -78,6 +78,10 @@
             <span class="settings-icon">📦</span>
             <span class="settings-nav-text">Batch</span>
             <span id="batch-nav-badge" class="batch-nav-badge hidden" title="Cards waiting for review"></span>
+          </button>
+          <button id="btn-open-duplicates" class="btn-settings-nav btn-dup-nav" title="Duplicates: words in upcoming decks that you already have">
+            <span class="settings-icon">👯</span>
+            <span class="settings-nav-text">Duplicates</span>
           </button>
           <button id="btn-open-settings" class="btn-settings-nav" title="Settings & System Health">
             <span class="settings-icon">⚙️</span>
@@ -466,6 +470,35 @@
           <div class="empty-state"><p>Pick a job to review its cards.</p></div>
         </section>
       </div>
+    </main>
+
+    <!-- DUPLICATE FINDER SCREEN (shown instead of the card workspace at #duplicates; see duplicates.js) -->
+    <main id="dup-view" class="batch-view hidden" aria-labelledby="dup-view-title">
+      <div class="batch-header">
+        <div>
+          <h2 id="dup-view-title">👯 Duplicates</h2>
+          <p class="subtitle">Words you already have in another deck. Suspend the extra card before you reach it, or keep both when it teaches something new. Nothing is deleted.</p>
+        </div>
+        <div class="batch-header-actions">
+          <button type="button" id="btn-dup-back" class="btn-ghost">← Back to Cards</button>
+          <button type="button" id="btn-dup-rescan" class="btn-primary">Scan Again</button>
+        </div>
+      </div>
+
+      <div class="dupes-decks glass-card" id="dupes-decks">
+        <div class="dupes-deck-row" role="group" aria-labelledby="dup-targets-label">
+          <span class="batch-form-label" id="dup-targets-label">Find extras in</span>
+          <div class="batch-pills" id="dup-targets"></div>
+        </div>
+        <div class="dupes-deck-row" role="group" aria-labelledby="dup-against-label">
+          <span class="batch-form-label" id="dup-against-label">Compare with</span>
+          <div class="batch-pills" id="dup-against"></div>
+        </div>
+        <p class="form-help">A deck can be in both rows: tick N2 in the second row to also find N1 words that are in N2. The later deck's card is the extra one. Grammar decks are left out.
+          <button type="button" id="btn-dup-reset" class="btn-tiny">Reset decks</button></p>
+      </div>
+
+      <section class="batch-detail glass-card" id="dup-results" aria-label="Duplicates" aria-live="off"></section>
     </main>
 
     <!-- BOTTOM ACTION FOOTER -->
@@ -1021,8 +1054,9 @@
   <!-- TOAST NOTIFICATION CONTAINER -->
   <div id="toast-container" class="toast-container"></div>
 
-  <script src="/static/app.js?v=20261207_v1"></script>
+  <script src="/static/app.js?v=20261229_v1"></script>
   <script src="/static/batch.js?v=20261207_v1"></script>
+  <script src="/static/duplicates.js?v=20261229_v1"></script>
 </body>
 </html>
 

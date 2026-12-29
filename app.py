@@ -22,6 +22,7 @@ from pydantic import BaseModel
 
 from anki_client import AnkiClient, JLPT_LEVELS, grammar_deck_name, normalize_jlpt_level
 import batch_jobs
+import duplicates
 import kanjidic
 from db import get_database
 from config_defaults import DEFAULT_CONFIG
@@ -105,6 +106,7 @@ batch_runner = batch_jobs.BatchRunner(
     lambda: batch_jobs.BatchStore(get_database()), gemini, anki, kanji_lookup=_kanji_stories
 )
 app.include_router(batch_jobs.create_router(batch_runner))
+app.include_router(duplicates.create_router(anki, http_error))
 
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 os.makedirs(STATIC_DIR, exist_ok=True)
